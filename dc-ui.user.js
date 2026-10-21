@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.1.2
+// @version      2.1.3
 // @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 대문 보이기/숨기기, 개념글 알림, 광고 숨김 등
 // @author       rankingbot
 // @license      MIT
@@ -26,7 +26,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.1.2";
+  const SCRIPT_VERSION = "2.1.3";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -583,7 +583,7 @@
     },
 
     logo(root = document) {
-      return this.query(".dcheader .dc_logo", root);
+      return this.query(".dcheader .dclogo, .dcheader .dc_logo", root);
     },
 
     loginBox(root = document) {
@@ -3303,7 +3303,10 @@
       const originalLogo = DcAdapter.logo();
       if (originalLogo) {
         originalLogo.classList.add("dcui-brand", "dcui-native-logo");
-        shell.querySelector('[data-role="brandSlot"]').replaceChildren(originalLogo);
+        const brandSlot = shell.querySelector('[data-role="brandSlot"]');
+        // The SVG wordmark's native pseudo-elements are scoped to .dchead.
+        if (originalLogo.classList.contains("dclogo")) brandSlot.classList.add("dchead");
+        brandSlot.replaceChildren(originalLogo);
       }
 
       const isLoggedIn = Boolean(DcAdapter.loginBox()?.querySelector(".btn_inout.logout"))
@@ -4083,6 +4086,18 @@
           font-size: 13px;
           font-weight: 700;
           letter-spacing: 0;
+        }
+        html.dcui-enabled #dcui-shell [data-role="brandSlot"].dchead {
+          position: static;
+          width: auto;
+          height: auto;
+          margin: 0;
+        }
+        html.dcui-enabled #dcui-shell .dclogo .logo_img::after {
+          background-color: var(--dcui-color-text-strong);
+        }
+        html.dcui-enabled #dcui-shell .dclogo .logo_img2 {
+          color: var(--dcui-color-link);
         }
         html.dcui-enabled #dcui-shell .dcui-native-logo {
           position: static !important;
