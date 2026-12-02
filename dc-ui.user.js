@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.1.4
+// @version      2.1.5
 // @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 대문 보이기/숨기기, 개념글 알림, 광고 숨김 등
 // @author       rankingbot
 // @license      MIT
@@ -26,7 +26,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.1.4";
+  const SCRIPT_VERSION = "2.1.5";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -1166,8 +1166,6 @@
     setEnabled(enabled) {
       GM_setValue(THEME_ENABLED_KEY, Boolean(enabled));
       document.documentElement.classList.toggle("dcui-enabled", Boolean(enabled));
-      if (!enabled) ComicViewer.active?.dispose();
-      else ComicViewer.mount(pageContext);
     },
 
     mountScreenToggle(target = null) {
@@ -1192,7 +1190,6 @@
           button.dataset.dcuiThemeTransitioning = "true";
           const thumb = button.querySelector(".dcui-theme-toggle-thumb");
           if (thumb) getComputedStyle(thumb).transform;
-          if (this.isEnabled()) ComicViewer.active?.dispose();
           GM_setValue(THEME_ENABLED_KEY, !this.isEnabled());
           this.syncScreenToggle(button);
           window.setTimeout(() => location.reload(), 220);
@@ -1384,10 +1381,10 @@
           border-color: #3c3c3c;
           box-shadow: inset 0 -1px 0 #191919;
         }
-        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table .gall_tit > a:not(.reply_numbox) {
+        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table .dcui-title-line > a:not(.reply_numbox) {
           color: #afafaf;
         }
-        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table .gall_tit > a:not(.reply_numbox):visited {
+        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table .dcui-title-line > a:not(.reply_numbox):visited {
           color: #666;
         }
         html.dcui-enabled:has(#css-darkmode) .dcui-article-body :is(.writing_view_box, .write_div),
@@ -3676,7 +3673,7 @@
         const target = event.target;
         const isTyping = target instanceof HTMLElement
           && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-        if (ComicViewer.isOpen || event.defaultPrevented || isTyping || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.defaultPrevented || isTyping || event.ctrlKey || event.metaKey || event.shiftKey) return;
         const refresherPreviewOpen = [...document.querySelectorAll(".refresher-frame-outer")]
           .some((frame) => {
             const style = getComputedStyle(frame);
@@ -6421,7 +6418,14 @@
         const numberText = cleanText(row.querySelector(".gall_num")?.textContent);
         const subjectText = cleanText(row.querySelector(".gall_subject")?.textContent);
         const rowType = cleanText(row.dataset.type);
-        const postLink = row.querySelector('.gall_tit a[href*="/view/"][href*="no="]');
+        const titleCell = row.querySelector("td.gall_tit");
+        const postLink = titleCell?.querySelector('a[href*="/view/"][href*="no="]');
+        if (titleCell?.querySelector(":scope > a:not(.reply_numbox)")) {
+          const titleLine = document.createElement("span");
+          titleLine.className = "dcui-title-line";
+          titleLine.append(...titleCell.childNodes);
+          titleCell.append(titleLine);
+        }
         let rowPostNo = /^\d+$/.test(numberText) ? numberText : "";
         try {
           if (postLink) rowPostNo = new URL(postLink.href, location.href).searchParams.get("no") || rowPostNo;
@@ -7558,14 +7562,33 @@
         html.dcui-enabled table.gall_list tbody tr.ub-content.block-disable {
           display: none !important;
         }
-        html.dcui-enabled table.dcui-list-table .gall_tit > a:not(.reply_numbox) {
+        html:not(.dcui-enabled) .dcui-title-line {
+          display: contents;
+        }
+        html.dcui-enabled table.dcui-list-table .dcui-title-line {
+          display: flex;
+          align-items: center;
+          contain: inline-size;
+          min-width: 0;
+          gap: 4px;
+          white-space: nowrap;
+        }
+        html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox) {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
           color: var(--dcui-color-text-strong);
           text-decoration: none;
         }
-        html.dcui-enabled table.dcui-list-table .gall_tit > a:not(.reply_numbox):visited {
+        html.dcui-enabled table.dcui-list-table .dcui-title-line > .reply_numbox,
+        html.dcui-enabled table.dcui-list-table .dcui-title-line > .reply_num {
+          flex: none;
+        }
+        html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox):visited {
           color: var(--dcui-color-faint);
         }
-        html.dcui-enabled table.dcui-list-table .gall_tit > a:not(.reply_numbox):hover {
+        html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox):hover {
           color: var(--dcui-color-link);
           text-decoration: underline;
         }
@@ -7615,7 +7638,7 @@
           background: var(--dcui-color-surface-notice);
         }
         html.dcui-enabled table.dcui-list-table tr.dcui-row-notice .gall_num,
-        html.dcui-enabled table.dcui-list-table tr.dcui-row-notice .gall_tit > a {
+        html.dcui-enabled table.dcui-list-table tr.dcui-row-notice .dcui-title-line > a {
           color: var(--dcui-color-link);
           font-weight: 700;
         }
@@ -8533,7 +8556,7 @@
           padding: 6px 6px 4px;
           text-align: left;
         }
-        html.dcui-enabled table.dcui-list-table .gall_tit > a:not(.reply_numbox) {
+        html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox) {
           color: var(--dcui-color-text-strong);
           font-size: 13px;
           line-height: 20px;
@@ -8557,14 +8580,12 @@
           padding-bottom: 4px;
         }
         html.dcui-enabled.dcui-realtime-best table.dcui-list-table
-          tbody tr.thum .gall_tit > a:not(.reply_numbox) {
+          tbody tr.thum .dcui-title-line > a:not(.reply_numbox) {
           position: relative;
-          display: inline-flex;
           box-sizing: border-box;
-          align-items: center;
-          min-height: 50px;
+          height: 50px;
+          padding-top: 15px;
           padding-left: 80px;
-          vertical-align: middle;
         }
         html.dcui-enabled.dcui-realtime-best table.dcui-list-table
           tbody tr.thum .thumimg {
@@ -8622,7 +8643,7 @@
           color: var(--dcui-color-nav);
           font-weight: 700;
         }
-        html.dcui-enabled table.dcui-list-table tbody tr.dcui-current-post .gall_tit > a:not(.reply_numbox) {
+        html.dcui-enabled table.dcui-list-table tbody tr.dcui-current-post .dcui-title-line > a:not(.reply_numbox) {
           color: var(--dcui-color-nav);
           font-weight: 700;
         }
@@ -8871,502 +8892,6 @@
     },
   });
 
-  // The reader owns only its display copies; native content and handlers stay intact.
-  class ComicViewer {
-    static active = null;
-    static prefsKey = "dcui:comic-viewer-preferences";
-    static historyKey = "dcui:comic-viewer-history";
-
-    static mount(context, articleBody = DcAdapter.articleBody()) {
-      if (context.pageType !== "view" || !articleBody || !ThemeController.isEnabled()) return;
-      if (this.active?.body === articleBody) {
-        this.active.refresh();
-        return;
-      }
-      this.active?.dispose();
-      this.active = new ComicViewer(context, articleBody);
-    }
-
-    static get isOpen() { return Boolean(this.active?.dialog); }
-
-    constructor(context, body) {
-      this.body = body;
-      this.context = context;
-      this.items = [];
-      this.index = 0;
-      this.zoom = 1;
-      this.closed = false;
-      this.lifecycle = new AbortController();
-      const saved = GM_getValue(ComicViewer.prefsKey, {});
-      this.prefs = {
-        mode: saved?.mode === "vertical" ? "vertical" : "single",
-        fit: ["width", "original"].includes(saved?.fit) ? saved.fit : "screen",
-        direction: saved?.direction === "rtl" ? "rtl" : "ltr",
-      };
-      this.injectStyle();
-      this.button = document.createElement("button");
-      this.button.id = "dcui-comic-open";
-      this.button.type = "button";
-      this.button.addEventListener("click", () => this.open(), { signal: this.lifecycle.signal });
-      this.body.before(this.button);
-      this.observer = new MutationObserver(() => {
-        if (this.refreshFrame) return;
-        this.refreshFrame = requestAnimationFrame(() => {
-          this.refreshFrame = 0;
-          this.refresh();
-        });
-      });
-      this.observer.observe(body, { subtree: true, childList: true, attributes: true,
-        attributeFilter: ["src", "srcset", "data-src", "data-original", "data-block", "hidden", "style", "class"] });
-      this.themeObserver = new MutationObserver(() => {
-        if (!document.documentElement.classList.contains("dcui-enabled")) this.dispose();
-        else this.refresh();
-      });
-      this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-      window.addEventListener("pagehide", () => this.dispose(), { signal: this.lifecycle.signal });
-      this.refresh();
-    }
-
-    collect() {
-      const content = this.body.querySelector(".write_div") || this.body.querySelector(".writing_view_box");
-      if (!content) return [];
-      const excluded = "[data-block], [hidden], .og-img, #zzbang_img, .written_dccon, .dccon, .dcon, .og-link, .og-box, .link-preview, .view_comment, .image_comment, #ad_nv_slot, .ad_area";
-      return [...content.querySelectorAll("img")].flatMap((original) => {
-        if (original.closest(excluded) || /dccon\.dcinside\.|\/dccon\//i.test(original.src)) return [];
-        for (let node = original; node && content.contains(node); node = node.parentElement) {
-          const style = getComputedStyle(node);
-          if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.opacity === "0") return [];
-        }
-        // DC's lazyload uses data-original; data-src also occurs in native content.
-        const lazy = original.getAttribute("data-original") || original.getAttribute("data-src");
-        const source = lazy || original.currentSrc || original.getAttribute("src");
-        if (!source) return [];
-        let url;
-        try { url = new URL(source, document.baseURI); } catch (_error) { return []; }
-        if (!/^(https?:|blob:)$/.test(url.protocol) && !/^data:image\//i.test(url.href)) return [];
-        return [{ original, src: url.href, width: original.naturalWidth || Number(original.getAttribute("width")) || 800,
-          height: original.naturalHeight || Number(original.getAttribute("height")) || 1100 }];
-      });
-    }
-
-    refresh() {
-      if (this.closed) return;
-      if (!this.body.isConnected || PageContext.fromLocation()?.pageType !== "view") {
-        this.dispose();
-        return;
-      }
-      const items = this.collect();
-      const changed = items.length !== this.items.length || items.some((item, i) =>
-        item.original !== this.items[i]?.original || item.src !== this.items[i]?.src);
-      const previous = this.items[this.index]?.original;
-      for (const item of items) {
-        item.failed = this.items.find((old) => old.original === item.original && old.src === item.src)?.failed || false;
-      }
-      this.items = items;
-      this.button.hidden = !items.length;
-      this.button.textContent = `만화 뷰어 · ${items.length}장`;
-      if (changed && this.dialog) {
-        if (!items.length) { this.close(); return; }
-        const index = items.findIndex((item) => item.original === previous);
-        this.index = Math.max(0, Math.min(index < 0 ? this.index : index, items.length - 1));
-        this.render();
-      }
-    }
-
-    postKey() {
-      const context = PageContext.fromLocation() || this.context;
-      return `${context.galleryType}:${context.galleryId}:${new URL(location.href).searchParams.get("no") || "unknown"}`;
-    }
-
-    remember() {
-      if (!this.items.length) return;
-      const saved = GM_getValue(ComicViewer.historyKey, []);
-      const history = Array.isArray(saved) ? saved.filter((record) => record && typeof record.key === "string") : [];
-      const key = this.openKey || this.postKey();
-      GM_setValue(ComicViewer.historyKey, [{ key, index: this.index, updatedAt: Date.now() },
-        ...history.filter((record) => record.key !== key)].slice(0, 100));
-      GM_setValue(ComicViewer.prefsKey, { ...this.prefs });
-    }
-
-    open() {
-      if (this.dialog || this.closed || !document.documentElement.classList.contains("dcui-enabled")) return;
-      this.refresh();
-      if (!this.items.length || this.closed) return;
-      this.openKey = this.postKey();
-      const history = GM_getValue(ComicViewer.historyKey, []);
-      const savedIndex = Array.isArray(history) ? history.find((record) => record?.key === this.openKey)?.index : 0;
-      this.index = Math.max(0, Math.min(Number.isInteger(savedIndex) ? savedIndex : 0, this.items.length - 1));
-      this.zoom = 1;
-      this.entryScroll = { x: scrollX, y: scrollY };
-      this.openEvents = new AbortController();
-      const dialog = document.createElement("div");
-      dialog.id = "dcui-comic-viewer";
-      dialog.setAttribute("role", "dialog");
-      dialog.setAttribute("aria-modal", "true");
-      dialog.setAttribute("aria-labelledby", "dcui-comic-title");
-      dialog.tabIndex = -1;
-      dialog.innerHTML = `<header class="dcui-comic-header"><h2 id="dcui-comic-title"></h2>
-        <button type="button" data-action="close" aria-label="만화 뷰어 닫기">닫기 (Esc)</button></header>
-        <div class="dcui-comic-toolbar">
-          <label>보기 <select data-setting="mode"><option value="single">한 장</option><option value="vertical">세로</option></select></label>
-          <label>맞춤 <select data-setting="fit"><option value="screen">화면 맞춤</option><option value="width">너비 맞춤</option><option value="original">원본 크기 (100%)</option></select></label>
-          <label>방향 <select data-setting="direction"><option value="ltr">왼쪽 → 오른쪽</option><option value="rtl">오른쪽 → 왼쪽</option></select></label>
-          <button type="button" data-action="out" aria-label="축소">−</button><output data-role="zoom" aria-label="확대 배율"></output>
-          <button type="button" data-action="in" aria-label="확대">+</button><button type="button" data-action="reset">맞춤 복귀</button>
-          <div class="dcui-comic-pagination"><button type="button" data-action="prev">이전</button>
-            <label>장 <input type="number" min="1" step="1" data-role="page" aria-label="이동할 장 번호"></label>
-            <span data-role="count" aria-live="polite"></span><button type="button" data-action="next">다음</button></div>
-        </div><div class="dcui-comic-stage" tabindex="0" aria-label="만화 이미지 읽기 영역"></div>`;
-      dialog.querySelector("h2").textContent = cleanText(document.querySelector(".gallview_head .title_subject, .gallview_head .title")?.textContent) || "만화 뷰어";
-      this.dialog = dialog;
-      this.stage = dialog.querySelector(".dcui-comic-stage");
-      document.body.append(dialog);
-      this.lockedStyles = [document.documentElement, document.body].map((node) => ({ node,
-        value: node.style.getPropertyValue("overflow"), priority: node.style.getPropertyPriority("overflow") }));
-      this.lockedStyles.forEach(({ node }) => node.style.setProperty("overflow", "hidden", "important"));
-      this.background = [...document.body.children].filter((node) => node !== dialog && !node.matches("script, style"))
-        .map((node) => ({ node, inert: node.inert }));
-      this.background.forEach(({ node }) => { node.inert = true; });
-      const signal = this.openEvents.signal;
-      dialog.addEventListener("click", (event) => {
-        const action = event.target.closest("[data-action]")?.dataset.action;
-        if (action === "close") this.close();
-        else if (action === "prev") this.go(this.index - 1);
-        else if (action === "next") this.go(this.index + 1);
-        else if (action === "in") this.setZoom(this.zoom * 1.25);
-        else if (action === "out") this.setZoom(this.zoom / 1.25);
-        else if (action === "reset") this.setZoom(1);
-      }, { signal });
-      dialog.addEventListener("change", (event) => {
-        const setting = event.target.dataset.setting;
-        if (setting) {
-          this.prefs[setting] = event.target.value;
-          this.zoom = 1;
-          this.render();
-          this.remember();
-        } else if (event.target.dataset.role === "page") this.go(Number(event.target.value) - 1);
-      }, { signal });
-      dialog.querySelector('[data-role="page"]').addEventListener("keydown", (event) => {
-        if (event.key === "Enter") { event.preventDefault(); this.go(Number(event.target.value) - 1); }
-      }, { signal });
-      window.addEventListener("keydown", (event) => this.onKey(event), { capture: true, signal });
-      window.addEventListener("focusin", (event) => {
-        if (!dialog.contains(event.target)) this.stage.focus({ preventScroll: true });
-      }, { signal });
-      this.stage.addEventListener("scroll", () => {
-        if (this.scrollFrame || this.prefs.mode !== "vertical") return;
-        this.scrollFrame = requestAnimationFrame(() => { this.scrollFrame = 0; this.syncVertical(); });
-      }, { signal });
-      this.stage.addEventListener("dblclick", (event) => {
-        if (event.target.matches("img")) { event.preventDefault(); this.setZoom(this.zoom > 1 ? 1 : 2); }
-      }, { signal });
-      this.stage.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0 || this.zoom <= 1 || !event.target.matches("img")) return;
-        this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY,
-          left: this.stage.scrollLeft, top: this.stage.scrollTop, moved: false };
-      }, { signal });
-      this.stage.addEventListener("pointermove", (event) => {
-        const drag = this.drag;
-        if (!drag || drag.id !== event.pointerId) return;
-        const x = event.clientX - drag.x, y = event.clientY - drag.y;
-        if (!drag.moved && Math.hypot(x, y) < 5) return;
-        drag.moved = true;
-        if (!this.stage.hasPointerCapture(event.pointerId)) this.stage.setPointerCapture(event.pointerId);
-        event.preventDefault();
-        this.stage.scrollTo(drag.left - x, drag.top - y);
-        this.stage.classList.add("dcui-comic-dragging");
-      }, { signal });
-      const endDrag = (event) => {
-        if (this.drag?.id !== event.pointerId) return;
-        if (this.stage.hasPointerCapture(event.pointerId)) this.stage.releasePointerCapture(event.pointerId);
-        this.drag = null;
-        this.stage.classList.remove("dcui-comic-dragging");
-      };
-      this.stage.addEventListener("pointerup", endDrag, { signal });
-      this.stage.addEventListener("pointercancel", endDrag, { signal });
-      this.stage.addEventListener("lostpointercapture", () => { this.drag = null; }, { signal });
-      this.stage.addEventListener("dragstart", (event) => event.preventDefault(), { signal });
-      this.resizeObserver = new ResizeObserver(() => {
-        if (this.dialog && (this.stage.clientWidth !== this.renderWidth || this.stage.clientHeight !== this.renderHeight)) this.render(true);
-      });
-      this.resizeObserver.observe(this.stage);
-      this.render();
-      this.stage.focus({ preventScroll: true });
-    }
-
-    onKey(event) {
-      if (!this.dialog) return;
-      // Capture prevents both DC UI and third-party page shortcuts from reaching the background.
-      if (event.ctrlKey || event.metaKey) return;
-      event.stopImmediatePropagation();
-      if (event.key === "Escape") { event.preventDefault(); this.close(); return; }
-      if (event.key === "Tab") {
-        const nodes = [...this.dialog.querySelectorAll("button:not(:disabled), input, select, [tabindex='0']")];
-        const current = nodes.indexOf(document.activeElement);
-        if ((event.shiftKey && current <= 0) || (!event.shiftKey && current === nodes.length - 1)) {
-          event.preventDefault();
-          nodes[event.shiftKey ? nodes.length - 1 : 0]?.focus();
-        }
-        return;
-      }
-      const typing = event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(event.target.tagName);
-      if (typing && event.key === "Enter" && event.target.dataset.role === "page") {
-        event.preventDefault();
-        this.go(Number(event.target.value) - 1);
-      }
-      if (typing || event.altKey) return;
-      if ([" ", "PageDown", "PageUp"].includes(event.key)) {
-        event.preventDefault();
-        const forward = event.key === "PageDown" || (event.key === " " && !event.shiftKey);
-        this.readScroll(forward ? 1 : -1, event.repeat);
-        return;
-      }
-      if (event.shiftKey && !["+", "_"].includes(event.key)) return;
-      if (event.key === "Home" || event.key === "End") {
-        event.preventDefault();
-        this.go(event.key === "Home" ? 0 : this.items.length - 1);
-      } else if (["0", "1", "9", "8", "5"].includes(event.key)) {
-        event.preventDefault();
-        if (event.key === "5") this.prefs.mode = "vertical";
-        else { this.prefs.mode = "single"; this.prefs.fit = event.key === "0" ? "original" : event.key === "8" ? "width" : "screen"; }
-        this.zoom = 1;
-        this.render();
-        this.remember();
-      } else if (["+", "=", "-", "_"].includes(event.key)) {
-        event.preventDefault();
-        this.setZoom(this.zoom * (["+", "="].includes(event.key) ? 1.25 : 0.8));
-      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        event.preventDefault();
-        const forward = (event.key === "ArrowRight") === (this.prefs.direction === "ltr");
-        this.go(this.index + (forward ? 1 : -1));
-      }
-    }
-
-    readScroll(direction, repeat) {
-      const limit = Math.max(0, this.stage.scrollHeight - this.stage.clientHeight);
-      const atEdge = direction > 0 ? this.stage.scrollTop >= limit - 2 : this.stage.scrollTop <= 2;
-      if (!atEdge || this.prefs.mode === "vertical") {
-        this.stage.scrollTop = Math.max(0, Math.min(limit,
-          this.stage.scrollTop + direction * this.stage.clientHeight * 0.85));
-      } else if (!repeat) {
-        if (this.index + direction < 0 || this.index + direction >= this.items.length) return;
-        this.go(this.index + direction);
-        if (direction < 0) this.stage.scrollTop = this.stage.scrollHeight;
-      }
-    }
-
-    go(index) {
-      if (!Number.isFinite(index)) { this.updateControls(); return; }
-      this.index = Math.max(0, Math.min(Math.trunc(index), this.items.length - 1));
-      if (this.prefs.mode === "vertical") {
-        const figure = this.stage.children[this.index];
-        this.stage.scrollTo({ top: figure?.offsetTop || 0, left: 0, behavior: "instant" });
-        this.updateControls();
-      } else this.render();
-      this.remember();
-    }
-
-    setZoom(value) {
-      this.zoom = Math.max(0.5, Math.min(4, value));
-      this.render();
-    }
-
-    size(item) {
-      const availableWidth = Math.max(1, this.stage.clientWidth - 32);
-      const availableHeight = Math.max(1, this.stage.clientHeight - 32);
-      const widthFit = availableWidth / item.width;
-      const scale = (this.prefs.mode === "vertical" ? Math.min(widthFit, 1)
-        : this.prefs.fit === "width" ? widthFit : this.prefs.fit === "original" ? 1
-          : Math.min(widthFit, availableHeight / item.height, 1)) * this.zoom;
-      return { width: Math.max(1, item.width * scale), height: Math.max(1, item.height * scale) };
-    }
-
-    fill(figure, index) {
-      if (figure.firstChild) return;
-      const item = this.items[index];
-      if (item.failed) { this.showFailure(figure, index); return; }
-      const img = document.createElement("img");
-      img.alt = `${index + 1}장`;
-      img.draggable = false;
-      img.decoding = "async";
-      img.addEventListener("load", () => {
-        if (!figure.isConnected || !this.dialog) return;
-        const currentFigure = this.stage.querySelector(`figure[data-index="${this.index}"]`);
-        const anchorTop = currentFigure?.offsetTop || 0;
-        const atBottom = this.stage.scrollTop > 0 && this.stage.scrollTop >= this.stage.scrollHeight - this.stage.clientHeight - 2;
-        item.width = img.naturalWidth || item.width;
-        item.height = img.naturalHeight || item.height;
-        const size = this.size(item);
-        figure.style.width = `${Math.max(size.width, this.stage.clientWidth - 32)}px`;
-        figure.style.height = `${size.height}px`;
-        img.style.width = `${size.width}px`;
-        img.style.height = `${size.height}px`;
-        if (this.prefs.mode === "vertical" && index < this.index) {
-          this.stage.scrollTop += (currentFigure?.offsetTop || 0) - anchorTop;
-        } else if (this.prefs.mode === "single" && atBottom) this.stage.scrollTop = this.stage.scrollHeight;
-      }, { once: true });
-      img.addEventListener("error", () => {
-        if (!figure.isConnected) return;
-        item.failed = true;
-        img.remove();
-        this.showFailure(figure, index);
-      }, { once: true });
-      const size = this.size(item);
-      img.style.width = `${size.width}px`;
-      img.style.height = `${size.height}px`;
-      figure.append(img);
-      img.src = item.src;
-    }
-
-    showFailure(figure, index) {
-      const status = document.createElement("p");
-      status.className = "dcui-comic-error";
-      status.setAttribute("role", "status");
-      status.textContent = `${index + 1}장 이미지를 불러오지 못했습니다.`;
-      figure.append(status);
-      figure.dataset.failed = "true";
-    }
-
-    render(preserveScroll = false) {
-      if (!this.dialog) return;
-      const oldLimit = this.stage.scrollHeight - this.stage.clientHeight;
-      const scrollRatio = oldLimit > 0 ? this.stage.scrollTop / oldLimit : 0;
-      const oldFigure = this.stage.querySelector(`figure[data-index="${this.index}"]`);
-      const anchorDelta = this.stage.scrollTop - (oldFigure?.offsetTop || 0);
-      this.imageObserver?.disconnect();
-      this.imageObserver = null;
-      if (this.scrollFrame) cancelAnimationFrame(this.scrollFrame);
-      this.scrollFrame = 0;
-      this.renderWidth = this.stage.clientWidth;
-      this.renderHeight = this.stage.clientHeight;
-      this.dialog.dataset.mode = this.prefs.mode;
-      this.dialog.dataset.direction = this.prefs.direction;
-      this.stage.replaceChildren();
-      const indices = this.prefs.mode === "vertical" ? this.items.map((_item, index) => index) : [this.index];
-      const figures = indices.map((index) => {
-        const figure = document.createElement("figure");
-        figure.dataset.index = String(index);
-        const size = this.size(this.items[index]);
-        figure.style.width = `${Math.max(size.width, this.stage.clientWidth - 32)}px`;
-        figure.style.height = `${size.height}px`;
-        this.stage.append(figure);
-        return figure;
-      });
-      if (this.prefs.mode === "vertical") {
-        this.stage.scrollTo({ top: (figures[this.index]?.offsetTop || 0) + (preserveScroll ? anchorDelta : 0), left: 0, behavior: "instant" });
-        this.imageObserver = new IntersectionObserver((entries) => {
-          for (const { target, isIntersecting } of entries) {
-            if (isIntersecting) this.fill(target, Number(target.dataset.index));
-            else if (target.dataset.failed !== "true") target.replaceChildren();
-          }
-        }, { root: this.stage, rootMargin: "100% 0px" });
-        figures.forEach((figure) => this.imageObserver.observe(figure));
-        this.fill(figures[this.index], this.index);
-      } else {
-        this.fill(figures[0], this.index);
-        this.stage.scrollTo({ top: preserveScroll ? scrollRatio * Math.max(0, this.stage.scrollHeight - this.stage.clientHeight) : 0, left: 0, behavior: "instant" });
-      }
-      this.updateControls();
-    }
-
-    syncVertical() {
-      if (!this.dialog || this.prefs.mode !== "vertical") return;
-      const readingLine = this.stage.scrollTop + Math.min(100, this.stage.clientHeight * 0.25);
-      let index = 0;
-      for (const figure of this.stage.children) {
-        if (figure.offsetTop > readingLine) break;
-        index = Number(figure.dataset.index);
-      }
-      if (index !== this.index) { this.index = index; this.remember(); }
-      this.updateControls();
-    }
-
-    updateControls() {
-      if (!this.dialog) return;
-      for (const [setting, value] of Object.entries(this.prefs)) this.dialog.querySelector(`[data-setting="${setting}"]`).value = value;
-      const fit = this.dialog.querySelector('[data-setting="fit"]');
-      fit.disabled = this.prefs.mode === "vertical";
-      fit.parentElement.hidden = this.prefs.mode === "vertical";
-      const page = this.dialog.querySelector('[data-role="page"]');
-      page.max = String(this.items.length);
-      page.value = String(this.index + 1);
-      this.dialog.querySelector('[data-role="count"]').textContent = `/ ${this.items.length}장`;
-      this.dialog.querySelector('[data-role="zoom"]').textContent = this.prefs.fit === "original" && this.prefs.mode === "single"
-        ? `${Math.round(this.zoom * 100)}%`
-        : `${this.prefs.mode === "vertical" ? "기본" : "맞춤"} ×${this.zoom.toFixed(1)}`;
-      this.dialog.querySelector('[data-action="prev"]').disabled = this.index === 0;
-      this.dialog.querySelector('[data-action="next"]').disabled = this.index === this.items.length - 1;
-    }
-
-    close({ restore = true } = {}) {
-      if (!this.dialog) return;
-      this.remember();
-      const original = this.items[this.index]?.original;
-      this.openEvents.abort();
-      this.resizeObserver?.disconnect();
-      this.imageObserver?.disconnect();
-      if (this.scrollFrame) cancelAnimationFrame(this.scrollFrame);
-      this.scrollFrame = 0;
-      this.drag = null;
-      this.dialog.remove();
-      this.dialog = null;
-      this.background.forEach(({ node, inert }) => { node.inert = inert; });
-      this.lockedStyles.forEach(({ node, value, priority }) => {
-        if (value) node.style.setProperty("overflow", value, priority);
-        else node.style.removeProperty("overflow");
-      });
-      if (restore) {
-        if (original?.isConnected && this.collect().some((item) => item.original === original)) {
-          original.scrollIntoView({ block: "center", behavior: "instant" });
-        } else window.scrollTo(this.entryScroll.x, this.entryScroll.y);
-        if (this.button.isConnected && !this.button.hidden) this.button.focus({ preventScroll: true });
-      }
-    }
-
-    dispose() {
-      if (this.closed) return;
-      this.close({ restore: false });
-      this.closed = true;
-      this.lifecycle.abort();
-      this.observer.disconnect();
-      this.themeObserver.disconnect();
-      if (this.refreshFrame) cancelAnimationFrame(this.refreshFrame);
-      this.button.remove();
-      if (ComicViewer.active === this) ComicViewer.active = null;
-    }
-
-    injectStyle() {
-      if (document.getElementById("dcui-comic-style")) return;
-      const style = document.createElement("style");
-      style.id = "dcui-comic-style";
-      style.textContent = `
-        #dcui-comic-open { display: block; margin: 8px 0; padding: 7px 12px; border: 1px solid #888; border-radius: 3px; background: var(--dcui-color-surface, #fff); color: var(--dcui-color-text, #333); font: 13px/18px sans-serif; cursor: pointer; }
-        #dcui-comic-open[hidden], html:not(.dcui-enabled) #dcui-comic-open { display: none !important; }
-        #dcui-comic-viewer { position: fixed; inset: 0; z-index: 2147483646; display: flex; flex-direction: column; min-width: 0; background: #141414; color: #eee; font: 13px/1.5 Arial, 'Malgun Gothic', sans-serif; text-align: left; }
-        #dcui-comic-viewer *, #dcui-comic-viewer *::before { box-sizing: border-box; }
-        #dcui-comic-viewer button, #dcui-comic-viewer select, #dcui-comic-viewer input { height: 32px; min-width: 0; margin: 0; padding: 4px 9px; border: 1px solid #666; border-radius: 3px; background: #292929; color: #eee; font: inherit; white-space: nowrap; cursor: pointer; }
-        #dcui-comic-viewer button:disabled, #dcui-comic-viewer select:disabled { opacity: .5; cursor: default; }
-        #dcui-comic-viewer :focus-visible { outline: 2px solid #aaa; outline-offset: -2px; }
-        #dcui-comic-viewer .dcui-comic-header { display: flex; align-items: center; gap: 12px; padding: 8px 12px; flex: none; min-width: 0; }
-        #dcui-comic-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #eee; font: bold 14px/24px sans-serif; }
-        #dcui-comic-viewer .dcui-comic-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 12px 8px; flex: none; max-height: 45vh; overflow: auto; }
-        #dcui-comic-viewer label { display: flex; flex: none; gap: 5px; align-items: center; white-space: nowrap; }
-        #dcui-comic-viewer label[hidden] { display: none; }
-        #dcui-comic-viewer output { min-width: 76px; text-align: center; white-space: nowrap; }
-        #dcui-comic-viewer .dcui-comic-pagination { display: flex; flex: none; gap: 8px; align-items: center; white-space: nowrap; }
-        #dcui-comic-viewer [data-role=page] { width: 65px; cursor: text; }
-        #dcui-comic-viewer[data-direction=rtl] .dcui-comic-pagination { flex-direction: row-reverse; }
-        #dcui-comic-viewer .dcui-comic-stage { position: relative; flex: 1; min-height: 0; min-width: 0; padding: 16px; overflow: auto; overscroll-behavior: contain; scroll-behavior: auto; overflow-anchor: none; touch-action: pan-x pan-y; }
-        #dcui-comic-viewer figure { position: relative; margin: 0 auto 16px; padding: 0; display: flex; justify-content: center; flex-shrink: 0; }
-        #dcui-comic-viewer img { display: block; flex: none; max-width: none !important; max-height: none !important; margin: 0; padding: 0; object-fit: contain; user-select: none; }
-        #dcui-comic-viewer .dcui-comic-error { margin: 16px; color: #eee; white-space: normal; word-break: keep-all; }
-        #dcui-comic-viewer .dcui-comic-dragging { cursor: grabbing; user-select: none; }
-        @media (max-width: 400px) { #dcui-comic-viewer .dcui-comic-header { padding: 6px; gap: 6px; } #dcui-comic-viewer .dcui-comic-toolbar { padding: 0 6px 6px; gap: 6px; } #dcui-comic-viewer button, #dcui-comic-viewer select { padding: 4px 6px; } }
-      `;
-      document.documentElement.append(style);
-    }
-  }
-
   const ArticleView = Object.freeze({
     mount(context) {
       if (context.pageType !== "view") return null;
@@ -9386,7 +8911,6 @@
       this.mountQuickNavigation({ articleRoot, articleHeader, articleBody, commentRoot });
       this.injectStyle();
       this.bindResponsiveMovieFrames(articleBody);
-      ComicViewer.mount(context, articleBody);
 
       return { articleRoot, articleHeader, articleBody, commentRoot };
     },
@@ -10107,6 +9631,19 @@
           font-size: 11px;
           font-weight: 400;
           letter-spacing: 0;
+          white-space: nowrap;
+        }
+        html.dcui-enabled .dcui-article .dcui-article-header .title:has(> .title_subject) {
+          display: flex;
+        }
+        html.dcui-enabled .dcui-article .dcui-article-header .title_headtext {
+          flex: none;
+          white-space: nowrap;
+        }
+        html.dcui-enabled .dcui-article .dcui-article-header .title_subject {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
           white-space: nowrap;
         }
         html.dcui-enabled .dcui-article .dcui-article-header .gall_writer {
@@ -11474,10 +11011,6 @@
       releaseEarlyShield();
     }
   }
-
-  window.addEventListener("pageshow", (event) => {
-    if (event.persisted && ThemeController.isEnabled()) ComicViewer.mount(PageContext.fromLocation() || pageContext);
-  });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
