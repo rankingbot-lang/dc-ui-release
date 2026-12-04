@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.1.6
+// @version      2.1.7
 // @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 개념글 알림, 광고 숨김, 내 갤로그 잔디
 // @author       rankingbot
 // @license      MIT
@@ -27,7 +27,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.1.6";
+  const SCRIPT_VERSION = "2.1.7";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -10998,24 +10998,24 @@
     const accountId = match[1];
 
     const grassStyle = `
-    :host{display:block;min-width:0;color:#252852;font:12px/1.35 system-ui,sans-serif}
+    :host{display:block;min-width:0;color:#252852;font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","맑은 고딕",Arial,굴림,Gulim,sans-serif;font-size:13px;line-height:1.35}
     *{box-sizing:border-box}[hidden]{display:none!important}
     section{min-width:0;margin:0 0 12px;padding:6px 8px;border:1px solid #d9dceb;border-radius:5px;background:#fff}
     header{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
     .summary{margin-inline-end:auto;font-variant-numeric:tabular-nums}button{padding:3px 8px;background:#3b4890;color:#fff;border:1px solid #3b4890;border-radius:4px;font:inherit;cursor:pointer}
     button:disabled{opacity:.6;cursor:default}
     .chart{min-width:0;margin-top:3px}
-    table{table-layout:fixed;width:100%;border-collapse:separate;border-spacing:1px;font:10px/1 system-ui,sans-serif}
+    table{table-layout:fixed;width:100%;border-collapse:separate;border-spacing:1px;font:inherit}
     .weekday{width:20px}
     th{overflow:hidden;font-weight:400;text-align:left;white-space:nowrap;padding:0}td{padding:0;line-height:0}
-    th[scope="row"]{overflow:visible;font-size:11px;line-height:1.25}
-    th[scope="colgroup"]{position:relative;height:13px;overflow:visible;line-height:1.25}
+    th[scope="row"]{overflow:visible;line-height:1.25}
+    th[scope="colgroup"]{position:relative;height:1.3em;overflow:visible;line-height:1.25}
     .month-label{position:absolute;top:0;left:0;width:max-content}
     .day,.legend i{display:block;border-radius:2px;aspect-ratio:1;background:#edf0f6}
     .day{width:100%;max-width:10px}
     [data-level="1"]{background:#c2cbf1!important}[data-level="2"]{background:#8b9dda!important}
     [data-level="3"]{background:#5468b5!important}[data-level="4"]{background:#303d7f!important}
-    .legend{display:flex;align-items:center;gap:3px;font-size:10px}
+    .legend{display:flex;align-items:center;gap:3px}
     .legend i{width:9px}.message{margin:4px 0 0}
     `;
 
@@ -11028,7 +11028,8 @@
     const monthLabelObservers = new WeakMap();
 
     function recapRange(now = new Date()) {
-      const today = koreaDate.format(now);
+      const parts = Object.fromEntries(koreaDate.formatToParts(now).map(({type, value}) => [type, value]));
+      const today = `${parts.year}-${parts.month}-${parts.day}`;
       const end = Date.parse(today);
       const start = end - 364 * DAY_MS;
       const months = new Map();
@@ -11058,7 +11059,8 @@
       const naturalWidth = labels.reduce((sum, {node}) => sum + node.getBoundingClientRect().width, 0);
       const gap = naturalWidth + spacing * 2 <= available ? 2 : 1;
       if (naturalWidth + spacing * gap > available && naturalWidth > 0) {
-        const size = Math.max(1, Math.floor(100 * (available - spacing * gap) / naturalWidth) / 10);
+        const naturalSize = parseFloat(getComputedStyle(labels[0].node).fontSize);
+        const size = Math.max(1, Math.floor(10 * naturalSize * (available - spacing * gap) / naturalWidth) / 10);
         for (const {node} of labels) node.style.fontSize = `${size}px`;
       }
       for (const label of labels) label.width = label.node.getBoundingClientRect().width;
@@ -11166,6 +11168,8 @@
       monthLabelObservers.set(target, observer);
     }
 
+    class RecapMonthError extends Error {}
+
     async function fetchRecapMonth(url, accountId, month, signal) {
       const lastAt = Number(GM_getValue('dcui:gallog-recap:last-request-at', 0)) || 0;
       const wait = Math.max(0, 5000 - (Date.now() - lastAt));
@@ -11192,37 +11196,44 @@
         .replace(/<\/?(?:img|iframe|link|object|embed|source|video|audio)\b[^>]*>/gi, '');
       const doc = new DOMParser().parseFromString(sanitized, 'text/html');
       const table = doc.querySelector('table.calendar_box');
+      const heading = doc.querySelector('.tit_box strong');
+      if (!table && !heading) throw Error('갤로그 달력 응답을 확인하지 못했습니다.');
       const [year, number] = month.split('-').map(Number);
       const cells = [...(table?.querySelectorAll('.day') ?? [])];
-      if (doc.querySelector('.tit_box strong')?.textContent.trim().replace('.', '-') !== month
+      if (heading?.textContent.trim().replace('.', '-') !== month
         || cells.length !== new Date(Date.UTC(year, number, 0)).getUTCDate()
         || cells.some((cell, index) => Number(cell.querySelector('button')?.textContent || cell.textContent) !== index + 1)) {
-        throw Error('갤로그 달력 날짜가 맞지 않습니다.');
+        throw new RecapMonthError('갤로그 달력 날짜가 맞지 않습니다.');
       }
       const calls = [...html.matchAll(/<script\b[^>]*>\s*set_day_popup\(\s*(\d+)\s*,\s*(\{[^<]*?\})\s*\);?\s*<\/script\s*>/gi)];
-      const active = cells.flatMap((cell,index) => cell.classList.contains('writing_day') ? [index + 1] : []);
-      if (calls.length !== active.length) throw Error('갤로그 달력 활동이 완전하지 않습니다.');
-      return calls.map((match,index) => {
+      const active = cells.flatMap((cell, index) => cell.querySelector('button') || cell.classList.contains('writing_day') ? [index + 1] : []);
+      if (calls.length !== active.length) throw new RecapMonthError('갤로그 달력 활동이 완전하지 않습니다.');
+      return calls.map((match, index) => {
         const day = active[index];
         const date = month + '-' + String(day).padStart(2,'0');
         const compact = date.replaceAll('-','');
-        const item = JSON.parse(match[2]);
+        let item;
+        try {
+          item = JSON.parse(match[2]);
+        } catch {
+          throw new RecapMonthError('갤로그 달력 활동 형식이 맞지 않습니다.');
+        }
         if (Number(match[1]) !== day || (item.show_album !== undefined && item.show_album !== true)) {
-          throw Error('갤로그 달력의 공개 범위 또는 날짜가 맞지 않습니다.');
+          throw new RecapMonthError('갤로그 달력의 공개 범위 또는 날짜가 맞지 않습니다.');
         }
         const count = (kind, href, value) => {
-          const url = new URL(href, location.origin);
+          const url = typeof href === 'string' && URL.canParse(href, location.origin) ? new URL(href, location.origin) : null;
           const result = Number(value);
-          if (url.origin !== location.origin || url.pathname !== '/' + accountId + '/' + kind
+          if (url?.origin !== location.origin || url.pathname !== '/' + accountId + '/' + kind
             || url.searchParams.get('date') !== compact || !/^\d+$/.test(String(value)) || !Number.isSafeInteger(result)) {
-            throw Error('날짜별 갤로그 활동 수를 확인하지 못했습니다.');
+            throw new RecapMonthError('날짜별 갤로그 활동 수를 확인하지 못했습니다.');
           }
           return result;
         };
         const posts = count('posting', item.write_link, item.write_cnt);
         const comments = count('comment', item.comment_link, item.comment_cnt);
         const total = posts + comments;
-        if (!Number.isSafeInteger(total)) throw Error('날짜별 갤로그 활동 수가 맞지 않습니다.');
+        if (!Number.isSafeInteger(total)) throw new RecapMonthError('날짜별 갤로그 활동 수가 맞지 않습니다.');
         return {date, posts, comments, total};
       });
     }
@@ -11234,6 +11245,12 @@
     const host = document.createElement('div');
     host.id = 'dc-recap-app';
     host.dataset.dcuiGallogRecap = '';
+    const postTitle = content.querySelector('.gallog_cont:not(.comments, .scraps, .gstbook) .gall_linkbox .link .galltit strong');
+    if (postTitle) {
+      const {fontFamily, fontSize} = getComputedStyle(postTitle);
+      host.style.fontFamily = fontFamily;
+      host.style.fontSize = fontSize;
+    }
     document.documentElement.dataset.dcuiVersion = SCRIPT_VERSION;
     content.prepend(host);
     const root = host.attachShadow({mode:'open'});
@@ -11284,21 +11301,34 @@
         if (!csrf) throw Error('갤로그를 새로고침해 주세요.');
         const signal = controller.signal;
         if (!navigator.locks?.request) throw Error('갤로그 갱신을 사용할 수 없는 브라우저입니다.');
-        await navigator.locks.request('dc-recap-network', {ifAvailable:true}, async (lock) => {
-          if (!lock || signal.aborted) return;
+        await navigator.locks.request('dc-recap-network', {signal}, async () => {
+          loadStored();
+          let incomplete = false;
           const currentMonth = range.today.slice(0, 7);
           for (const [month, through] of [...range.months].reverse()) {
             const saved = stored.get(month);
             if (month !== currentMonth && saved?.through >= through && saved.checkedOn > through) continue;
             const [y, m] = month.split('-').map(Number);
             const url = new URL('/' + accountId + '/ajax/calendar_ajax/get_history', location.origin);
-            url.search = new URLSearchParams({ci_t:csrf,y,m});
-            const daily = await fetchRecapMonth(url, accountId, month, signal);
-            if (signal.aborted) return;
+            url.search = new URLSearchParams({ci_t:csrf,y,m,o:0});
+            let daily;
+            try {
+              daily = await fetchRecapMonth(url, accountId, month, signal);
+            } catch (error) {
+              if (!(error instanceof RecapMonthError)) throw error;
+              incomplete = true;
+              console.warn('DC UI 갤로그', month, error);
+              continue;
+            }
+            signal.throwIfAborted();
             const value = {month, through, checkedOn:range.today, daily:daily.filter(day => day.date <= through)};
             GM_setValue(storageKey(month), value);
             stored.set(month, value);
             update();
+          }
+          if (incomplete) {
+            message.textContent = '일부 활동을 불러오지 못했습니다.';
+            message.hidden = false;
           }
         });
       } catch (error) {
