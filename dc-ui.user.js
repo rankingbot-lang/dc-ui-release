@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.1.5
-// @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 대문 보이기/숨기기, 개념글 알림, 광고 숨김 등
+// @version      2.1.6
+// @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 개념글 알림, 광고 숨김, 내 갤로그 잔디
 // @author       rankingbot
 // @license      MIT
 // @homepageURL  https://sleazyfork.org/ko/scripts/581303
@@ -11,6 +11,7 @@
 // @match        https://gall.dcinside.com/board/lists*
 // @match        https://gall.dcinside.com/*/board/view*
 // @match        https://gall.dcinside.com/board/view*
+// @match        https://gallog.dcinside.com/*
 // @resource     dcui-fontawesome https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.6.0/fonts/fontawesome-webfont.woff2#sha256=c1732796c9dfafddff16db9660e67a879d723f376b0160cccad730c6c414eed3
 // @run-at       document-start
 // @grant        GM_getValue
@@ -26,7 +27,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.1.5";
+  const SCRIPT_VERSION = "2.1.6";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -190,6 +191,15 @@
       });
     },
   });
+
+  if (location.origin === "https://gallog.dcinside.com") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", mountGallogRecap, { once: true });
+    } else {
+      mountGallogRecap();
+    }
+    return;
+  }
 
   const pageContext = PageContext.fromLocation();
 
@@ -10981,6 +10991,331 @@
       });
     },
   });
+
+  function mountGallogRecap() {
+    const match = location.pathname.match(/^\/([a-zA-Z0-9_-]+)\/?$/);
+    if (!match || window !== window.top || GM_getValue(THEME_ENABLED_KEY, true) === false) return;
+    const accountId = match[1];
+
+    const grassStyle = `
+    :host{display:block;min-width:0;color:#252852;font:12px/1.35 system-ui,sans-serif}
+    *{box-sizing:border-box}[hidden]{display:none!important}
+    section{min-width:0;margin:0 0 12px;padding:6px 8px;border:1px solid #d9dceb;border-radius:5px;background:#fff}
+    header{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+    .summary{margin-inline-end:auto;font-variant-numeric:tabular-nums}button{padding:3px 8px;background:#3b4890;color:#fff;border:1px solid #3b4890;border-radius:4px;font:inherit;cursor:pointer}
+    button:disabled{opacity:.6;cursor:default}
+    .chart{min-width:0;margin-top:3px}
+    table{table-layout:fixed;width:100%;border-collapse:separate;border-spacing:1px;font:10px/1 system-ui,sans-serif}
+    .weekday{width:20px}
+    th{overflow:hidden;font-weight:400;text-align:left;white-space:nowrap;padding:0}td{padding:0;line-height:0}
+    th[scope="row"]{overflow:visible;font-size:11px;line-height:1.25}
+    th[scope="colgroup"]{position:relative;height:13px;overflow:visible;line-height:1.25}
+    .month-label{position:absolute;top:0;left:0;width:max-content}
+    .day,.legend i{display:block;border-radius:2px;aspect-ratio:1;background:#edf0f6}
+    .day{width:100%;max-width:10px}
+    [data-level="1"]{background:#c2cbf1!important}[data-level="2"]{background:#8b9dda!important}
+    [data-level="3"]{background:#5468b5!important}[data-level="4"]{background:#303d7f!important}
+    .legend{display:flex;align-items:center;gap:3px;font-size:10px}
+    .legend i{width:9px}.message{margin:4px 0 0}
+    `;
+
+    const DAY_MS = 86_400_000;
+    const koreaDate = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+    });
+    const number = new Intl.NumberFormat('ko-KR');
+    const isoDay = (time) => new Date(time).toISOString().slice(0, 10);
+    const monthLabelObservers = new WeakMap();
+
+    function recapRange(now = new Date()) {
+      const today = koreaDate.format(now);
+      const end = Date.parse(today);
+      const start = end - 364 * DAY_MS;
+      const months = new Map();
+      for (let time = start; time <= end; time += DAY_MS) {
+        const day = isoDay(time);
+        months.set(day.slice(0, 7), day);
+      }
+      return { today, start, end, months };
+    }
+
+    const makeGrassNode = (tag, text = '') => {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      return node;
+    };
+
+    function positionMonthLabels(table) {
+      const labels = [...table.querySelectorAll('.month-label')].map((node) => ({
+        node,
+        start:node.parentElement.getBoundingClientRect().left,
+      }));
+      if (!labels.length) return;
+      const right = table.getBoundingClientRect().right - 1;
+      const available = right - labels[0].start;
+      const spacing = labels.length - 1;
+      for (const {node} of labels) node.style.fontSize = '';
+      const naturalWidth = labels.reduce((sum, {node}) => sum + node.getBoundingClientRect().width, 0);
+      const gap = naturalWidth + spacing * 2 <= available ? 2 : 1;
+      if (naturalWidth + spacing * gap > available && naturalWidth > 0) {
+        const size = Math.max(1, Math.floor(100 * (available - spacing * gap) / naturalWidth) / 10);
+        for (const {node} of labels) node.style.fontSize = `${size}px`;
+      }
+      for (const label of labels) label.width = label.node.getBoundingClientRect().width;
+      let next = right;
+      for (const label of labels.slice().reverse()) {
+        label.left = Math.min(label.start, next - label.width);
+        next = label.left - gap;
+      }
+      let previous = labels[0].start;
+      for (const label of labels) {
+        label.left = Math.max(previous, label.left);
+        label.node.style.left = `${label.left - label.start}px`;
+        previous = label.left + label.width + gap;
+      }
+    }
+
+    function renderGrass(target, summary, range, stored) {
+      const dates = new Map();
+      const firstDay = isoDay(range.start);
+      for (const entry of stored.values()) {
+        for (const day of entry.daily) {
+          if (day.date >= firstDay && day.date <= range.today) dates.set(day.date, day);
+        }
+      }
+      let posts = 0;
+      let comments = 0;
+      const totals = new Set();
+      for (const day of dates.values()) {
+        posts += day.posts;
+        comments += day.comments;
+        if (day.total > 0) totals.add(day.total);
+      }
+      const counts = [...totals].sort((a, b) => a - b);
+      const levels = new Map(counts.map((count, index) => [
+        count, counts.length === 1 ? 4 : 1 + Math.round(3 * index / (counts.length - 1)),
+      ]));
+      const complete = [...range.months].every(([month, through]) => stored.get(month)?.through >= through);
+      summary.textContent = complete ? `최근 1년간 글 ${number.format(posts)} / 댓글 ${number.format(comments)}` : '최근 1년';
+
+      const firstSunday = range.start - new Date(range.start).getUTCDay() * DAY_MS;
+      const weeks = Math.floor((range.end - firstSunday) / DAY_MS / 7) + 1;
+      const table = makeGrassNode('table');
+      table.setAttribute('aria-label', '일별 활동 잔디');
+      const columns = makeGrassNode('colgroup');
+      const weekdayColumn = makeGrassNode('col');
+      weekdayColumn.className = 'weekday';
+      const weekColumns = makeGrassNode('col');
+      weekColumns.span = weeks;
+      columns.append(weekdayColumn, weekColumns);
+      table.append(columns);
+      const header = table.createTHead().insertRow();
+      header.insertCell();
+      const monthStarts = new Map([[0, [new Date(range.start).getUTCMonth() + 1]]]);
+      for (let time = range.start + DAY_MS; time <= range.end; time += DAY_MS) {
+        const day = new Date(time);
+        if (day.getUTCDate() !== 1) continue;
+        const week = Math.floor((time - firstSunday) / DAY_MS / 7);
+        const months = monthStarts.get(week) ?? [];
+        months.push(day.getUTCMonth() + 1);
+        monthStarts.set(week, months);
+      }
+      const labels = [...monthStarts];
+      for (const [index, [week, months]] of labels.entries()) {
+        const cell = makeGrassNode('th');
+        cell.scope = 'colgroup';
+        cell.colSpan = (labels[index + 1]?.[0] ?? weeks) - week;
+        for (const month of months) {
+          const label = makeGrassNode('span', `${month}월`);
+          label.className = 'month-label';
+          cell.append(label);
+        }
+        header.append(cell);
+      }
+      const body = table.createTBody();
+      for (const [weekday, name] of ['일', '월', '화', '수', '목', '금', '토'].entries()) {
+        const row = body.insertRow();
+        const heading = makeGrassNode('th', weekday % 2 ? name : '');
+        heading.scope = 'row';
+        heading.setAttribute('aria-label', `${name}요일`);
+        row.append(heading);
+        for (let week = 0; week < weeks; week++) {
+          const cell = row.insertCell();
+          const time = firstSunday + (week * 7 + weekday) * DAY_MS;
+          if (time < range.start || time > range.end) continue;
+          const date = isoDay(time);
+          const day = dates.get(date);
+          const known = stored.get(date.slice(0, 7))?.through >= date;
+          const tile = makeGrassNode('span');
+          tile.className = 'day';
+          tile.dataset.date = date;
+          tile.dataset.level = levels.get(day?.total) ?? 0;
+          if (known) {
+            const [, month, dayOfMonth] = date.split('-').map(Number);
+            tile.title = `${month}월 ${dayOfMonth}일 글 ${number.format(day?.posts ?? 0)} / 댓글 ${number.format(day?.comments ?? 0)}`;
+            cell.setAttribute('aria-label', tile.title);
+          }
+          cell.append(tile);
+        }
+      }
+      target.replaceChildren(table);
+      monthLabelObservers.get(target)?.disconnect();
+      positionMonthLabels(table);
+      const observer = new ResizeObserver(() => positionMonthLabels(table));
+      observer.observe(table);
+      monthLabelObservers.set(target, observer);
+    }
+
+    async function fetchRecapMonth(url, accountId, month, signal) {
+      const lastAt = Number(GM_getValue('dcui:gallog-recap:last-request-at', 0)) || 0;
+      const wait = Math.max(0, 5000 - (Date.now() - lastAt));
+      if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait));
+      signal.throwIfAborted();
+      try {
+        const response = await fetch(url, {
+          credentials:'same-origin',cache:'no-store',
+          signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),
+          headers:{'X-Requested-With':'XMLHttpRequest'},
+        });
+        const html = await response.text();
+        if (!response.ok || !html.trim()) throw Error('갤로그 달력을 읽지 못했습니다.');
+        const responseUrl = new URL(response.url);
+        if (responseUrl.origin !== url.origin || responseUrl.pathname !== url.pathname) throw Error('예상한 갤로그 응답이 아닙니다.');
+        return parseRecapMonth(html, accountId, month);
+      } finally {
+        GM_setValue('dcui:gallog-recap:last-request-at', Date.now());
+      }
+    }
+
+    function parseRecapMonth(html, accountId, month) {
+      const sanitized = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+        .replace(/<\/?(?:img|iframe|link|object|embed|source|video|audio)\b[^>]*>/gi, '');
+      const doc = new DOMParser().parseFromString(sanitized, 'text/html');
+      const table = doc.querySelector('table.calendar_box');
+      const [year, number] = month.split('-').map(Number);
+      const cells = [...(table?.querySelectorAll('.day') ?? [])];
+      if (doc.querySelector('.tit_box strong')?.textContent.trim().replace('.', '-') !== month
+        || cells.length !== new Date(Date.UTC(year, number, 0)).getUTCDate()
+        || cells.some((cell, index) => Number(cell.querySelector('button')?.textContent || cell.textContent) !== index + 1)) {
+        throw Error('갤로그 달력 날짜가 맞지 않습니다.');
+      }
+      const calls = [...html.matchAll(/<script\b[^>]*>\s*set_day_popup\(\s*(\d+)\s*,\s*(\{[^<]*?\})\s*\);?\s*<\/script\s*>/gi)];
+      const active = cells.flatMap((cell,index) => cell.classList.contains('writing_day') ? [index + 1] : []);
+      if (calls.length !== active.length) throw Error('갤로그 달력 활동이 완전하지 않습니다.');
+      return calls.map((match,index) => {
+        const day = active[index];
+        const date = month + '-' + String(day).padStart(2,'0');
+        const compact = date.replaceAll('-','');
+        const item = JSON.parse(match[2]);
+        if (Number(match[1]) !== day || (item.show_album !== undefined && item.show_album !== true)) {
+          throw Error('갤로그 달력의 공개 범위 또는 날짜가 맞지 않습니다.');
+        }
+        const count = (kind, href, value) => {
+          const url = new URL(href, location.origin);
+          const result = Number(value);
+          if (url.origin !== location.origin || url.pathname !== '/' + accountId + '/' + kind
+            || url.searchParams.get('date') !== compact || !/^\d+$/.test(String(value)) || !Number.isSafeInteger(result)) {
+            throw Error('날짜별 갤로그 활동 수를 확인하지 못했습니다.');
+          }
+          return result;
+        };
+        const posts = count('posting', item.write_link, item.write_cnt);
+        const comments = count('comment', item.comment_link, item.comment_cnt);
+        const total = posts + comments;
+        if (!Number.isSafeInteger(total)) throw Error('날짜별 갤로그 활동 수가 맞지 않습니다.');
+        return {date, posts, comments, total};
+      });
+    }
+
+    const menu = document.querySelector('.gallog_menu');
+    const content = menu?.closest('.conent_wrap')?.querySelector(':scope > .wrap_right');
+    if (!content || !document.getElementById('btn_gallog_conf') || document.getElementById('dc-recap-app')) return;
+
+    const host = document.createElement('div');
+    host.id = 'dc-recap-app';
+    host.dataset.dcuiGallogRecap = '';
+    document.documentElement.dataset.dcuiVersion = SCRIPT_VERSION;
+    content.prepend(host);
+    const root = host.attachShadow({mode:'open'});
+    const style = document.createElement('style');
+    style.textContent = grassStyle;
+    const section = document.createElement('section');
+    section.setAttribute('aria-label', '내 활동 리캡');
+    section.innerHTML = `
+      <header>
+        <strong class="summary"></strong>
+        <div class="legend"><span>적음</span><i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i><span>많음</span></div>
+        <button type="button" class="refresh">갱신</button>
+      </header>
+      <div class="chart"></div>
+      <p class="message" role="status" hidden></p>`;
+    root.append(style, section);
+    const refresh = section.querySelector('.refresh');
+    const chart = section.querySelector('.chart');
+    const summary = section.querySelector('.summary');
+    const message = section.querySelector('.message');
+    const stored = new Map();
+    const storageKey = (month) => `dcui:gallog-recap:v1:${accountId}:${month}`;
+    let range = recapRange();
+    let controller = null;
+
+    function loadStored() {
+      stored.clear();
+      for (const month of range.months.keys()) {
+        const value = GM_getValue(storageKey(month), null);
+        if (value?.month === month && Array.isArray(value.daily)) stored.set(month, value);
+      }
+    }
+    function update() {
+      refresh.disabled = controller !== null;
+      refresh.setAttribute('aria-busy', String(refresh.disabled));
+      refresh.textContent = controller ? '갱신 중' : '갱신';
+      renderGrass(chart, summary, range, stored);
+    }
+    refresh.addEventListener('click', async () => {
+      if (controller || !document.getElementById('btn_gallog_conf')) return;
+      controller = new AbortController();
+      message.hidden = true;
+      range = recapRange();
+      loadStored();
+      update();
+      try {
+        const csrf = decodeURIComponent(document.cookie.split('; ').find(cookie => cookie.startsWith('ci_c='))?.slice(5) || '');
+        if (!csrf) throw Error('갤로그를 새로고침해 주세요.');
+        const signal = controller.signal;
+        if (!navigator.locks?.request) throw Error('갤로그 갱신을 사용할 수 없는 브라우저입니다.');
+        await navigator.locks.request('dc-recap-network', {ifAvailable:true}, async (lock) => {
+          if (!lock || signal.aborted) return;
+          const currentMonth = range.today.slice(0, 7);
+          for (const [month, through] of [...range.months].reverse()) {
+            const saved = stored.get(month);
+            if (month !== currentMonth && saved?.through >= through && saved.checkedOn > through) continue;
+            const [y, m] = month.split('-').map(Number);
+            const url = new URL('/' + accountId + '/ajax/calendar_ajax/get_history', location.origin);
+            url.search = new URLSearchParams({ci_t:csrf,y,m});
+            const daily = await fetchRecapMonth(url, accountId, month, signal);
+            if (signal.aborted) return;
+            const value = {month, through, checkedOn:range.today, daily:daily.filter(day => day.date <= through)};
+            GM_setValue(storageKey(month), value);
+            stored.set(month, value);
+            update();
+          }
+        });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          message.textContent = '활동을 불러오지 못했습니다.';
+          message.hidden = false;
+          console.warn('DC UI 갤로그', error);
+        }
+      } finally {
+        controller = null;
+        update();
+      }
+    });
+    window.addEventListener('pagehide', () => controller?.abort());
+    loadStored();
+    update();
+  }
 
   function releaseEarlyShield() {
     requestAnimationFrame(() => {
