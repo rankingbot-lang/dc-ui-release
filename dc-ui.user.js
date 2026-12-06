@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.1.8
+// @version      2.1.9
 // @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 개념글 알림, 광고 숨김, 내 갤로그 잔디
 // @author       rankingbot
 // @license      MIT
@@ -27,7 +27,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.1.8";
+  const SCRIPT_VERSION = "2.1.9";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -11011,7 +11011,7 @@
     .weekday{width:20px}
     th{overflow:hidden;font-weight:400;text-align:left;white-space:nowrap;padding:0}td{padding:0;line-height:0}
     th[scope="row"]{overflow:visible;line-height:1.25}
-    th[scope="colgroup"]{position:relative;height:1.3em;overflow:visible;line-height:1.25}
+    th[scope="colgroup"]{position:relative;height:var(--recap-month-height,1.3em);overflow:visible;line-height:1.25}
     .month-label{position:absolute;top:0;left:0;width:max-content}
     .day,.legend i{display:block;border-radius:2px;aspect-ratio:1;background:#edf0f6}
     .day{width:100%;max-width:10px}
@@ -11050,34 +11050,25 @@
     };
 
     function positionMonthLabels(table) {
-      const labels = [...table.querySelectorAll('.month-label')].map((node) => ({
-        node,
-        start:node.parentElement.getBoundingClientRect().left,
-      }));
-      if (!labels.length) return;
-      const right = table.getBoundingClientRect().right - 1;
-      const available = right - labels[0].start;
-      const spacing = labels.length - 1;
-      for (const {node} of labels) node.style.fontSize = '';
-      const naturalWidth = labels.reduce((sum, {node}) => sum + node.getBoundingClientRect().width, 0);
-      const gap = naturalWidth + spacing * 2 <= available ? 2 : 1;
-      if (naturalWidth + spacing * gap > available && naturalWidth > 0) {
-        const naturalSize = parseFloat(getComputedStyle(labels[0].node).fontSize);
-        const size = Math.max(1, Math.floor(10 * naturalSize * (available - spacing * gap) / naturalWidth) / 10);
-        for (const {node} of labels) node.style.fontSize = `${size}px`;
-      }
-      for (const label of labels) label.width = label.node.getBoundingClientRect().width;
-      let next = right;
-      for (const label of labels.slice().reverse()) {
-        label.left = Math.min(label.start, next - label.width);
-        next = label.left - gap;
-      }
-      let previous = labels[0].start;
+      const labels = [...table.querySelectorAll('.month-label')];
+      const right = table.getBoundingClientRect().right;
+      const rows = [];
       for (const label of labels) {
-        label.left = Math.max(previous, label.left);
-        label.node.style.left = `${label.left - label.start}px`;
-        previous = label.left + label.width + gap;
+        const tile = table.querySelector(`.day[data-date="${label.dataset.monthDate}"]`);
+        const day = tile.getBoundingClientRect();
+        const {width, height} = label.getBoundingClientRect();
+        const left = day.left + width <= right ? day.left : day.right - width;
+        const end = left + width;
+        let row = rows.findIndex(boxes => boxes.every(box => end + 2 <= box.left || box.right + 2 <= left));
+        if (row < 0) {
+          row = rows.length;
+          rows.push([]);
+        }
+        rows[row].push({left, right:end});
+        label.style.left = `${left - label.parentElement.getBoundingClientRect().left}px`;
+        label.style.top = `${row * height}px`;
       }
+      table.style.setProperty('--recap-month-height', `${rows.length * 1.3}em`);
     }
 
     function renderGrass(target, summary, range, stored) {
@@ -11116,13 +11107,13 @@
       table.append(columns);
       const header = table.createTHead().insertRow();
       header.insertCell();
-      const monthStarts = new Map([[0, [new Date(range.start).getUTCMonth() + 1]]]);
+      const monthStarts = new Map([[0, [firstDay]]]);
       for (let time = range.start + DAY_MS; time <= range.end; time += DAY_MS) {
         const day = new Date(time);
         if (day.getUTCDate() !== 1) continue;
         const week = Math.floor((time - firstSunday) / DAY_MS / 7);
         const months = monthStarts.get(week) ?? [];
-        months.push(day.getUTCMonth() + 1);
+        months.push(isoDay(time));
         monthStarts.set(week, months);
       }
       const labels = [...monthStarts];
@@ -11130,9 +11121,10 @@
         const cell = makeGrassNode('th');
         cell.scope = 'colgroup';
         cell.colSpan = (labels[index + 1]?.[0] ?? weeks) - week;
-        for (const month of months) {
-          const label = makeGrassNode('span', `${month}월`);
+        for (const date of months) {
+          const label = makeGrassNode('span', `${Number(date.slice(5, 7))}월`);
           label.className = 'month-label';
+          label.dataset.monthDate = date;
           cell.append(label);
         }
         header.append(cell);
