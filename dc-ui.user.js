@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.1.7
+// @version      2.1.8
 // @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 개념글 알림, 광고 숨김, 내 갤로그 잔디
 // @author       rankingbot
 // @license      MIT
@@ -27,7 +27,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.1.7";
+  const SCRIPT_VERSION = "2.1.8";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -10995,6 +10995,7 @@
   function mountGallogRecap() {
     const match = location.pathname.match(/^\/([a-zA-Z0-9_-]+)\/?$/);
     if (!match || window !== window.top || GM_getValue(THEME_ENABLED_KEY, true) === false) return;
+    if (new URLSearchParams(location.search).has('date')) return;
     const accountId = match[1];
 
     const grassStyle = `
@@ -11003,6 +11004,7 @@
     section{min-width:0;margin:0 0 12px;padding:6px 8px;border:1px solid #d9dceb;border-radius:5px;background:#fff}
     header{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
     .summary{margin-inline-end:auto;font-variant-numeric:tabular-nums}button{padding:3px 8px;background:#3b4890;color:#fff;border:1px solid #3b4890;border-radius:4px;font:inherit;cursor:pointer}
+    .recap-actions{display:flex;gap:4px}.image-save{padding-inline:5px;background:#fff;color:#3b4890}
     button:disabled{opacity:.6;cursor:default}
     .chart{min-width:0;margin-top:3px}
     table{table-layout:fixed;width:100%;border-collapse:separate;border-spacing:1px;font:inherit}
@@ -11013,6 +11015,7 @@
     .month-label{position:absolute;top:0;left:0;width:max-content}
     .day,.legend i{display:block;border-radius:2px;aspect-ratio:1;background:#edf0f6}
     .day{width:100%;max-width:10px}
+    .day:hover,.day:focus-visible{outline:1px solid #3b4890;outline-offset:1px}
     [data-level="1"]{background:#c2cbf1!important}[data-level="2"]{background:#8b9dda!important}
     [data-level="3"]{background:#5468b5!important}[data-level="4"]{background:#303d7f!important}
     .legend{display:flex;align-items:center;gap:3px}
@@ -11148,15 +11151,17 @@
           const date = isoDay(time);
           const day = dates.get(date);
           const known = stored.get(date.slice(0, 7))?.through >= date;
-          const tile = makeGrassNode('span');
+          const [, month, dayOfMonth] = date.split('-').map(Number);
+          const dayLabel = `${month}월 ${dayOfMonth}일`;
+          const tile = makeGrassNode('a');
           tile.className = 'day';
           tile.dataset.date = date;
           tile.dataset.level = levels.get(day?.total) ?? 0;
+          tile.href = `/${accountId}?date=${date.replaceAll('-', '')}`;
           if (known) {
-            const [, month, dayOfMonth] = date.split('-').map(Number);
-            tile.title = `${month}월 ${dayOfMonth}일 글 ${number.format(day?.posts ?? 0)} / 댓글 ${number.format(day?.comments ?? 0)}`;
-            cell.setAttribute('aria-label', tile.title);
+            tile.title = `${dayLabel} 글 ${number.format(day?.posts ?? 0)} / 댓글 ${number.format(day?.comments ?? 0)}`;
           }
+          tile.setAttribute('aria-label', tile.title || dayLabel);
           cell.append(tile);
         }
       }
@@ -11166,6 +11171,48 @@
       const observer = new ResizeObserver(() => positionMonthLabels(table));
       observer.observe(table);
       monthLabelObservers.set(target, observer);
+    }
+
+    function downloadGrassImage(section, date) {
+      const panel = section.getBoundingClientRect();
+      const chart = section.querySelector('.chart').getBoundingClientRect();
+      const panelStyle = getComputedStyle(section);
+      const width = Math.ceil(panel.width);
+      const height = Math.ceil(chart.bottom - panel.top + parseFloat(panelStyle.paddingBottom) + parseFloat(panelStyle.borderBottomWidth));
+      const canvas = document.createElement('canvas');
+      const scale = 2;
+      canvas.width = width * scale;
+      canvas.height = height * scale;
+      const ctx = canvas.getContext('2d');
+      ctx.scale(scale, scale);
+
+      ctx.fillStyle = panelStyle.backgroundColor;
+      ctx.fillRect(0, 0, width, height);
+      ctx.strokeStyle = panelStyle.borderTopColor;
+      ctx.strokeRect(0.5, 0.5, width - 1, height - 1);
+
+      for (const node of section.querySelectorAll('.summary, .legend span, .month-label, th[scope="row"]')) {
+        if (!node.textContent) continue;
+        const box = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        ctx.fillStyle = style.color;
+        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(node.textContent, box.left - panel.left, box.top - panel.top + box.height / 2);
+      }
+      for (const node of section.querySelectorAll('.day, .legend i')) {
+        const box = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        ctx.fillStyle = style.backgroundColor;
+        ctx.beginPath();
+        ctx.roundRect(box.left - panel.left, box.top - panel.top, box.width, box.height, parseFloat(style.borderTopLeftRadius));
+        ctx.fill();
+      }
+
+      const link = document.createElement('a');
+      link.href = canvas.toDataURL('image/png');
+      link.download = `dc-recap-${date}.png`;
+      link.click();
     }
 
     class RecapMonthError extends Error {}
@@ -11262,7 +11309,10 @@
       <header>
         <strong class="summary"></strong>
         <div class="legend"><span>적음</span><i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i><span>많음</span></div>
-        <button type="button" class="refresh">갱신</button>
+        <div class="recap-actions">
+          <button type="button" class="refresh">갱신</button>
+          <button type="button" class="image-save" title="이미지 저장" aria-label="이미지 저장"><span aria-hidden="true">🖼️</span></button>
+        </div>
       </header>
       <div class="chart"></div>
       <p class="message" role="status" hidden></p>`;
@@ -11275,6 +11325,7 @@
     const storageKey = (month) => `dcui:gallog-recap:v1:${accountId}:${month}`;
     let range = recapRange();
     let controller = null;
+    section.querySelector('.image-save').addEventListener('click', () => downloadGrassImage(section, range.today));
 
     function loadStored() {
       stored.clear();
