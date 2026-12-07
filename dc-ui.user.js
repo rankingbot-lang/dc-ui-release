@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.1.9
+// @version      2.2.0
 // @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 개념글 알림, 광고 숨김, 내 갤로그 잔디
 // @author       rankingbot
 // @license      MIT
@@ -21,13 +21,14 @@
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
+// @connect      dcimg2.dcinside.co.kr
 // @connect      m.dcinside.com
 // ==/UserScript==
 
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.1.9";
+  const SCRIPT_VERSION = "2.2.0";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -7595,6 +7596,24 @@
         html.dcui-enabled table.dcui-list-table .dcui-title-line > .reply_num {
           flex: none;
         }
+        html.dcui-enabled table.dcui-list-table .sch_cmt {
+          display: flex;
+          align-items: baseline;
+          contain: inline-size;
+          min-width: 0;
+          height: auto;
+          min-height: 20px;
+          line-height: 20px;
+        }
+        html.dcui-enabled table.dcui-list-table .sch_cmt a:not(.reply_numbox) {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        html.dcui-enabled table.dcui-list-table .sch_cmt .reply_numbox {
+          flex: none;
+        }
         html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox):visited {
           color: var(--dcui-color-faint);
         }
@@ -11020,6 +11039,27 @@
     [data-level="3"]{background:#5468b5!important}[data-level="4"]{background:#303d7f!important}
     .legend{display:flex;align-items:center;gap:3px}
     .legend i{width:9px}.message{margin:4px 0 0}
+    .recap-dialog{width:min(700px,calc(100vw - 16px));max-width:none;max-height:92vh;margin:auto;padding:0;border:0;border-radius:6px;background:#fcfaf4;color:#142347;font:inherit;box-shadow:0 14px 60px #151b4240;overflow:auto;overscroll-behavior:contain}
+    .recap-dialog::backdrop{background:#161a36a8}
+    .recap-tools{position:sticky;top:0;z-index:2;display:flex;justify-content:end;align-items:center;gap:6px;padding:3px 6px;background:#142347}
+    .poster-save{height:26px;border-color:#a6c4ff;background:#2547d8;color:white}
+    .save-error{margin-right:auto;color:white}
+    .recap-close{width:26px;height:26px;padding:0;line-height:1;background:#2547d8;color:white;border:1px solid #a6c4ff;border-radius:50%;font:700 18px Arial,sans-serif}
+    .recap-dialog[aria-busy=true] .recap-tools::before{content:'';align-self:center;width:12px;height:12px;margin-right:9px;border:2px solid #94a9ed;border-top-color:white;border-radius:50%;animation:recap-spin .8s linear infinite}
+    @keyframes recap-spin{to{transform:rotate(360deg)}}
+    .recap-empty{padding:22px;min-height:125px}.recap-empty p{margin:0}
+    .recap-poster{width:100%;position:relative;aspect-ratio:1080/1580;container-type:inline-size;isolation:isolate;background:#fcfaf4;color:#142347;font-family:"Noto Sans CJK KR","Malgun Gothic",sans-serif;font-weight:700}
+    .recap-poster .print{position:absolute;display:block;line-height:1;white-space:pre;margin:0}
+    .recap-poster .latin{font-family:Lato,Arial,sans-serif;font-weight:900}
+    .recap-owner{position:absolute;display:flex;align-items:center;gap:1.1cqw;width:58%;white-space:nowrap;line-height:1}
+    .recap-avatar{display:grid;place-items:center;overflow:hidden;border-radius:50%;flex:0 0 5.2cqw;height:5.2cqw;background:#dbe6ff;color:#2547d8;font-size:2.6cqw}
+    .recap-avatar canvas{display:block;width:100%;height:100%}
+    .recap-nick,.recap-code{overflow:hidden;text-overflow:ellipsis}
+    .recap-nick{min-width:0;font-size:3cqw;color:white}.recap-code{flex:0 0 auto;max-width:55%;font-size:2.35cqw;color:#dbe6ff}
+    .recap-poster a.print{color:inherit;text-decoration:none}.recap-poster a.print:hover,.recap-poster a.print:focus-visible{text-decoration:underline}
+    .recap-hit{position:absolute;padding:0;background:transparent;border:0;border-radius:2px}
+    .recap-hit:hover,.recap-hit:focus-visible,.recap-hit[aria-pressed=true]{outline:2px solid #435ab6;outline-offset:-2px}
+    .recap-detail{position:absolute;z-index:1;left:50%;transform:translate(-50%,-100%);padding:4px 8px;max-width:98%;width:max-content;background:white;color:#142347;border:1px solid #435ab6;border-radius:4px;font-size:13px;text-align:center;pointer-events:none}
     `;
 
     const DAY_MS = 86_400_000;
@@ -11030,17 +11070,17 @@
     const isoDay = (time) => new Date(time).toISOString().slice(0, 10);
     const monthLabelObservers = new WeakMap();
 
-    function recapRange(now = new Date()) {
-      const parts = Object.fromEntries(koreaDate.formatToParts(now).map(({type, value}) => [type, value]));
+    function recapRange(annual = false) {
+      const parts = Object.fromEntries(koreaDate.formatToParts(new Date()).map(({type, value}) => [type, value]));
       const today = `${parts.year}-${parts.month}-${parts.day}`;
-      const end = Date.parse(today);
-      const start = end - 364 * DAY_MS;
+      const end = annual ? Math.min(Date.parse(today),Date.UTC(2026,11,31)) : Date.parse(today);
+      const start = annual ? Date.UTC(2026,0,1) : end - 364 * DAY_MS;
       const months = new Map();
       for (let time = start; time <= end; time += DAY_MS) {
         const day = isoDay(time);
         months.set(day.slice(0, 7), day);
       }
-      return { today, start, end, months };
+      return { today:isoDay(end), start, end, months };
     }
 
     const makeGrassNode = (tag, text = '') => {
@@ -11071,7 +11111,7 @@
       table.style.setProperty('--recap-month-height', `${rows.length * 1.3}em`);
     }
 
-    function renderGrass(target, summary, range, stored) {
+    function periodData(range, stored) {
       const dates = new Map();
       const firstDay = isoDay(range.start);
       for (const entry of stored.values()) {
@@ -11087,11 +11127,17 @@
         comments += day.comments;
         if (day.total > 0) totals.add(day.total);
       }
+      const complete = [...range.months].every(([month, through]) => stored.get(month)?.through >= through);
+      return {dates, posts, comments, complete, totals};
+    }
+
+    function renderGrass(target, summary, range, stored) {
+      const firstDay = isoDay(range.start);
+      const {dates, posts, comments, complete, totals} = periodData(range, stored);
       const counts = [...totals].sort((a, b) => a - b);
       const levels = new Map(counts.map((count, index) => [
         count, counts.length === 1 ? 4 : 1 + Math.round(3 * index / (counts.length - 1)),
       ]));
-      const complete = [...range.months].every(([month, through]) => stored.get(month)?.through >= through);
       summary.textContent = complete ? `최근 1년간 글 ${number.format(posts)} / 댓글 ${number.format(comments)}` : '최근 1년';
 
       const firstSunday = range.start - new Date(range.start).getUTCDay() * DAY_MS;
@@ -11165,6 +11211,374 @@
       monthLabelObservers.set(target, observer);
     }
 
+    async function showRecap() {
+      const dialog = makeGrassNode('dialog');
+      dialog.className = 'recap-dialog';
+      dialog.setAttribute('aria-label', '2026년 디시 리캡');
+      dialog.innerHTML = `<div class="recap-tools"><span class="save-error" role="status"></span><button type="button" class="poster-save" disabled>이미지 저장</button><button type="button" class="recap-close" aria-label="닫기" autofocus>×</button></div><div class="recap-body"></div>`;
+      const body = dialog.querySelector('.recap-body');
+      const year = recapRange(true);
+      const data = periodData(year, readStored(year.months));
+      const save = dialog.querySelector('.poster-save');
+      const errorMessage = dialog.querySelector('.save-error');
+      save.disabled = !year.months.size || !data.complete;
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        save.setAttribute('aria-busy','true');
+        errorMessage.textContent = '';
+        try {
+          await downloadRecapPoster(body.querySelector('.recap-poster'), year.today.slice(0,4));
+        } catch (error) {
+          errorMessage.textContent = '이미지를 저장하지 못했습니다.';
+          console.warn('DC UI 리캡 이미지', error);
+        } finally {
+          save.disabled = false;
+          save.removeAttribute('aria-busy');
+        }
+      });
+      if (!year.months.size) {
+        body.className = 'recap-empty';
+        body.textContent = '2026년 1월 1일부터 볼 수 있습니다.';
+      } else if (data.complete) {
+        fillRecap(body, year, data);
+      } else {
+        body.className = 'recap-empty';
+      }
+      dialog.querySelector('.recap-close').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('click', event => {
+        if (event.target !== dialog) return;
+        const box = dialog.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right ||
+            event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+      });
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (!openRecap.disabled) openRecap.focus();
+      }, {once:true});
+      root.append(dialog);
+      dialog.showModal();
+      if (!year.months.size) return;
+      dialog.setAttribute('aria-busy', 'true');
+      await refreshActivity(true);
+      if (!dialog.open) return;
+      dialog.setAttribute('aria-busy', 'false');
+      const updated = periodData(year, readStored(year.months));
+      if (updated.complete && (!data.complete || updated.dates.size !== data.dates.size ||
+          [...updated.dates].some(([date, day]) => {
+            const previous = data.dates.get(date);
+            return day.posts !== previous?.posts || day.comments !== previous?.comments;
+          }))) {
+        body.className = 'recap-body';
+        body.replaceChildren();
+        fillRecap(body, year, updated);
+        if (!save.hasAttribute('aria-busy')) save.disabled = false;
+      }
+      if (!message.hidden) body.prepend(makeGrassNode('p', message.textContent));
+    }
+
+    function fillRecap(body, period, {dates, posts, comments}) {
+      const months = new Map();
+      const weekdays = Array.from('월화수목금토일', name => ({name, posts:0, comments:0, days:0}));
+      let peak = null, streak = 0, longest = 0, streakEnd = 0;
+      for (let time = period.start; time <= period.end; time += DAY_MS) {
+        const date = isoDay(time);
+        const day = dates.get(date);
+        const month = Number(date.slice(5, 7));
+        if (!months.has(month)) months.set(month, {name:month, posts:0, comments:0});
+        const weekday = weekdays[(new Date(time).getUTCDay() + 6) % 7];
+        weekday.days++;
+        if (day) {
+          for (const group of [months.get(month), weekday]) {
+            group.posts += day.posts;
+            group.comments += day.comments;
+          }
+          if (day.total > (peak?.total ?? 0)) peak = day;
+        }
+        streak = day?.total > 0 ? streak + 1 : 0;
+        if (streak > longest) { longest = streak; streakEnd = time; }
+      }
+
+      const blue = '#2547d8', orange = '#ff9773', ink = '#142347', light = '#dbe6ff', grid = '#d8d9d7';
+      const sum = row => row.posts + row.comments;
+      const fmt = value => number.format(value);
+      const dotDate = date => date.replaceAll('-', '.');
+      const total = posts + comments;
+      const poster = makeGrassNode('div');
+      poster.className = 'recap-poster';
+      body.append(poster);
+
+      function position(node, x, y) {
+        node.style.left = (100*x/1080) + '%';
+        node.style.top = (100*y/1580) + '%';
+        poster.append(node);
+        return node;
+      }
+      function box(x, y, w, h, color, tag = 'span') {
+        const node = makeGrassNode(tag);
+        node.className = tag === 'span' ? 'print' : 'recap-hit';
+        node.style.width = (100*w/1080) + '%';
+        node.style.height = (100*h/1580) + '%';
+        node.style.backgroundColor = color;
+        return position(node, x, y);
+      }
+      function label(x, y, text, size, color = ink, align = 'left', classes = '', tag = 'span') {
+        const node = makeGrassNode(tag, text);
+        node.className = 'print ' + classes;
+        node.style.fontSize = (size/10.8) + 'cqw';
+        node.style.color = color;
+        if (align !== 'left') node.style.transform = align === 'right' ? 'translateX(-100%)' : 'translateX(-50%)';
+        return position(node, x, y);
+      }
+      function balloon(x,y,unit,color,dots) {
+        // One run per pixel row keeps each speech balloon seamless at fractional zoom.
+        const rows = [[2,9],[1,11],[0,13],[0,13],[0,13],[1,11],[2,9],[3,4],[3,3],[3,2]];
+        rows.forEach(([left,width],i) => box(x+left*unit,y+i*unit,width*unit,unit+0.5,color));
+        for (const col of [3,6,9]) box(x+col*unit,y+3*unit,unit,unit,dots);
+      }
+      const detail = makeGrassNode('output');
+      detail.className = 'recap-detail';
+      detail.setAttribute('aria-live','polite');
+      detail.hidden = true;
+      let selected;
+      function weekdayControl(x,y,w,h,description) {
+        const button = box(x,y,w,h,'transparent','button');
+        button.type = 'button';
+        button.dataset.chart = 'weekday';
+        button.title = description;
+        button.setAttribute('aria-label',description);
+        button.setAttribute('aria-pressed','false');
+        button.addEventListener('click', () => {
+          selected?.setAttribute('aria-pressed','false');
+          if (selected === button) { selected = null; detail.hidden = true; return; }
+          selected = button;
+          button.setAttribute('aria-pressed','true');
+          detail.textContent = description;
+          detail.style.top = (100*y/1580) + '%';
+          detail.hidden = false;
+        });
+      }
+
+      box(0,0,1080,450,blue);
+      label(52,36,'디시인사이드',34,'white');
+      label(1028,42,`${dotDate(isoDay(period.start))} — ${dotDate(period.today)}`,23,light,'right','latin recap-period');
+      box(52,88,976,2,'#7390f2');
+      label(52,118,'디시 리캡',51,'white','left','','h2');
+      const nickname = document.querySelector('#top_bg .galler_info .nick_name')?.textContent.trim() || '';
+      const owner = makeGrassNode('div');
+      owner.className = 'recap-owner';
+      const avatar = makeGrassNode('span', Array.from(nickname || accountId)[0]);
+      avatar.className = 'recap-avatar';
+      avatar.setAttribute('aria-hidden','true');
+      owner.append(avatar);
+      if (nickname) {
+        const nick = makeGrassNode('strong',nickname);
+        nick.className = 'recap-nick';
+        nick.title = nickname;
+        owner.append(nick);
+      }
+      const code = makeGrassNode('span',accountId);
+      code.className = 'recap-code latin';
+      code.title = accountId;
+      owner.append(code);
+      position(owner,54,184);
+      const photo = document.querySelector('#top_bg .photo img#profile_img');
+      if (photo) {
+        const showPhoto = () => {
+          const side = Math.min(photo.naturalWidth, photo.naturalHeight);
+          if (!side) return;
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 112;
+          canvas.dataset.source = photo.currentSrc || photo.src;
+          canvas.getContext('2d').drawImage(photo, (photo.naturalWidth-side)/2,
+            (photo.naturalHeight-side)/2, side, side, 0, 0, 112, 112);
+          avatar.replaceChildren(canvas);
+        };
+        if (photo.complete) showPhoto();
+        else photo.addEventListener('load', showPhoto, {once:true});
+      }
+      label(52,270,'총활동량',25,'white');
+      label(47,306,fmt(total),122,'white','left','latin recap-total');
+      balloon(700,199,16,'#132a94','#7593ff');
+      balloon(785,138,18,'#a6c4ff',blue);
+      label(1028,394,`글 ${fmt(posts)}   /   댓글 ${fmt(comments)}`,23,'white','right');
+
+      label(52,495,'월별 활동량',40,ink,'left','','h3');
+      for (const [x,title,color] of [[858,'글',blue],[943,'댓글',orange]]) {
+        box(x,508,16,16,color);
+        label(x+23,504,title,21);
+      }
+      const monthly = [...months.values()];
+      const max = Math.max(...monthly.map(sum));
+      const unit = 10**Math.max(0,Math.floor(Math.log10(Math.max(1,max)))-1);
+      const tick = Math.max(unit, Math.ceil(max/2/unit)*unit);
+      for (let i=0;i<3;i++) {
+        const y = 795-i*106;
+        box(145,y,883,1,grid);
+        label(131,y-8,fmt(tick*i),18,'#4e5d73','right','latin');
+      }
+      monthly.forEach((row,i) => {
+        const x = 145+(i+.5)*883/12;
+        const h = Math.round(sum(row)*106/tick), p = Math.round(row.posts*106/tick);
+        box(x-20,795-h,40,h-p,orange);
+        box(x-20,795-p,40,p,blue);
+        label(x,810,row.name+'월',20,ink,'center');
+        const link = box(x-33,580,66,260,'transparent','a');
+        link.href = `/${accountId}/posting?date=${period.today.slice(0,4)}${String(row.name).padStart(2,'0')}01`;
+        link.dataset.chart = 'month';
+        link.title = `${row.name}월 · 글 ${fmt(row.posts)} / 댓글 ${fmt(row.comments)} · 1일 게시글 보기`;
+        link.setAttribute('aria-label',link.title);
+      });
+      const monthlyRecords = [
+        ['총 활동량 최다', ink, sum, '건'],
+        ['글 최다', blue, row => row.posts, '개'],
+        ['댓글 최다', orange, row => row.comments, '개'],
+      ];
+      monthlyRecords.forEach(([title,color,count,unit], index) => {
+        const best = monthly.reduce((a,b) => count(b) > count(a) ? b : a);
+        const x = 52 + index*329;
+        box(x,847,6,58,color);
+        label(x+18,847,title,23,ink,'left','monthly-record-title');
+        label(x+18,878,count(best) ? `${best.name}월 · ${fmt(count(best))}${unit}` : '—',27,ink,'left','monthly-record-value');
+      });
+
+      box(0,928,1080,238,ink);
+      box(540,962,1,165,'#586780');
+      label(52,964,'가장 많이 활동한 날',26,light);
+      const peakDay = peak ? new Date(peak.date) : null;
+      const peakLabel = peak ? `${peakDay.getUTCMonth()+1}월 ${peakDay.getUTCDate()}일` : '—';
+      const link = label(49,1010,peakLabel,60,'white','left','peak',peak ? 'a' : 'span');
+      if (peak) link.href = `/${accountId}?date=${peak.date.replaceAll('-','')}`;
+      label(52,1105,`글 ${fmt(peak?.posts ?? 0)}  ·  댓글 ${fmt(peak?.comments ?? 0)}  ·  총 ${fmt(peak?.total ?? 0)}건`,22,'white');
+      label(578,964,'최장 연속 활동',26,light);
+      label(576,1010,longest+'일',60,'white','left','streak');
+      if (longest) label(578,1105,`${dotDate(isoDay(streakEnd-(longest-1)*DAY_MS))} — ${dotDate(isoDay(streakEnd))}`,24,'white','left','latin');
+
+      label(52,1210,'요일별 평균',34,ink,'left','','h3');
+      label(633,1210,'글과 댓글의 비중',34,ink,'left','','h3');
+      box(592,1212,1,234,grid);
+      const averages = weekdays.map(row => ({name:row.name,posts:row.posts/(row.days || 1),comments:row.comments/(row.days || 1)}));
+      const best = averages.reduce((a,b) => sum(b)>sum(a) ? b : a);
+      const scale = 104/Math.max(1,sum(best));
+      averages.forEach((row,i) => {
+        const x = 80+i*70, h = Math.round(sum(row)*scale), p = Math.round(row.posts*scale);
+        box(x-17,1375-h,34,h-p,orange);
+        box(x-17,1375-p,34,p,blue);
+        label(x,1387,row.name,21,row === best && total ? blue : ink,'center');
+        const rounded = value => fmt(Math.round(value*10)/10);
+        weekdayControl(x-32,1260,64,161,`${row.name}요일 평균 · 글 ${rounded(row.posts)} / 댓글 ${rounded(row.comments)}`);
+      });
+      label(52,1442,total ? `${best.name}요일 평균 ${fmt(Math.round(sum(best)*10)/10)}건` : '활동 없음',23);
+      const split = total ? Math.round(390*posts/total) : 0;
+      box(633,1306,split,43,blue);
+      box(633+split,1306,390-split,43,total ? orange : grid);
+      label(633,1371,`글   ${(total ? 100*posts/total : 0).toFixed(1)}%`,25,blue,'left','post-share');
+      label(1025,1371,`댓글   ${(total ? 100*comments/total : 0).toFixed(1)}%`,25,ink,'right','comment-share');
+      box(52,1511,976,2,ink);
+      poster.append(detail);
+    }
+
+    async function exportableAvatar(photo) {
+      try {
+        photo.getContext('2d').getImageData(0, 0, 1, 1);
+        return photo;
+      } catch (error) {
+        if (error.name !== 'SecurityError') throw error;
+      }
+      const url = new URL(photo.dataset.source);
+      if (url.origin !== 'https://dcimg2.dcinside.co.kr' || url.pathname !== '/gallog_upimg.php' ||
+          url.searchParams.get('mode') !== 'profile' || url.searchParams.get('gid') !== accountId) {
+        throw Error('프로필 사진 주소를 확인할 수 없습니다.');
+      }
+      const bytes = await navigator.locks.request('dc-recap-network', async () => {
+        await waitForRecapRequest();
+        try {
+          return await new Promise((resolve, reject) => {
+            const failed = () => reject(Error('프로필 사진을 불러오지 못했습니다.'));
+            GM_xmlhttpRequest({
+              method:'GET', url:url.href, responseType:'arraybuffer', anonymous:true, timeout:15000,
+              onload:response => {
+                if (response.status === 200 && response.response?.byteLength) resolve(response.response);
+                else failed();
+              },
+              onerror:failed, ontimeout:failed, onabort:failed,
+            });
+          });
+        } finally {
+          GM_setValue('dcui:gallog-recap:last-request-at', Date.now());
+        }
+      });
+      const image = await createImageBitmap(new Blob([bytes]));
+      try {
+        const clean = document.createElement('canvas');
+        clean.width = clean.height = photo.width;
+        const side = Math.min(image.width, image.height);
+        clean.getContext('2d').drawImage(image, (image.width-side)/2, (image.height-side)/2, side, side,
+          0, 0, clean.width, clean.height);
+        photo.replaceWith(clean);
+        return clean;
+      } finally {
+        image.close();
+      }
+    }
+
+    async function downloadRecapPoster(poster, year) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1080;
+      canvas.height = 1580;
+      const ctx = canvas.getContext('2d');
+      const bounds = poster.getBoundingClientRect();
+      const scale = canvas.width / bounds.width;
+      ctx.scale(scale, scale);
+      ctx.fillStyle = getComputedStyle(poster).backgroundColor;
+      ctx.fillRect(0, 0, bounds.width, bounds.height);
+
+      function drawText(node, text, center = false) {
+        const rect = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        ctx.fillStyle = style.color;
+        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = center ? 'center' : 'left';
+        if (style.textOverflow === 'ellipsis' && ctx.measureText(text).width > rect.width) {
+          const chars = Array.from(text);
+          while (chars.length && ctx.measureText(chars.join('') + '…').width > rect.width) chars.pop();
+          text = chars.join('') + '…';
+        }
+        ctx.fillText(text, rect.left - bounds.left + (center ? rect.width/2 : 0),
+          rect.top - bounds.top + rect.height/2);
+      }
+      for (const node of poster.querySelectorAll('.print,.recap-nick,.recap-code')) {
+        if (node.textContent) {
+          drawText(node, node.textContent);
+        } else {
+          const rect = node.getBoundingClientRect();
+          ctx.fillStyle = getComputedStyle(node).backgroundColor;
+          ctx.fillRect(rect.left-bounds.left, rect.top-bounds.top, rect.width, rect.height);
+        }
+      }
+      const avatar = poster.querySelector('.recap-avatar');
+      const rect = avatar.getBoundingClientRect();
+      const x = rect.left - bounds.left, y = rect.top - bounds.top;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x+rect.width/2, y+rect.height/2, rect.width/2, 0, 2*Math.PI);
+      ctx.clip();
+      ctx.fillStyle = getComputedStyle(avatar).backgroundColor;
+      ctx.fillRect(x, y, rect.width, rect.height);
+      const photo = avatar.querySelector('canvas');
+      if (photo) ctx.drawImage(await exportableAvatar(photo), x, y, rect.width, rect.height);
+      else drawText(avatar, avatar.textContent, true);
+      ctx.restore();
+
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw Error('PNG 생성 실패');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `dc-recap-${year}-${accountId}.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    }
+
     function downloadGrassImage(section, date) {
       const panel = section.getBoundingClientRect();
       const chart = section.querySelector('.chart').getBoundingClientRect();
@@ -11209,10 +11623,14 @@
 
     class RecapMonthError extends Error {}
 
-    async function fetchRecapMonth(url, accountId, month, signal) {
+    async function waitForRecapRequest() {
       const lastAt = Number(GM_getValue('dcui:gallog-recap:last-request-at', 0)) || 0;
       const wait = Math.max(0, 5000 - (Date.now() - lastAt));
       if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait));
+    }
+
+    async function fetchRecapMonth(url, accountId, month, signal) {
+      await waitForRecapRequest();
       signal.throwIfAborted();
       try {
         const response = await fetch(url, {
@@ -11302,6 +11720,7 @@
         <strong class="summary"></strong>
         <div class="legend"><span>적음</span><i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i><span>많음</span></div>
         <div class="recap-actions">
+          <button type="button" class="recap-open" aria-haspopup="dialog">리캡</button>
           <button type="button" class="refresh">갱신</button>
           <button type="button" class="image-save" title="이미지 저장" aria-label="이미지 저장"><span aria-hidden="true">🖼️</span></button>
         </div>
@@ -11313,31 +11732,37 @@
     const chart = section.querySelector('.chart');
     const summary = section.querySelector('.summary');
     const message = section.querySelector('.message');
-    const stored = new Map();
+    let stored;
     const storageKey = (month) => `dcui:gallog-recap:v1:${accountId}:${month}`;
     let range = recapRange();
     let controller = null;
     section.querySelector('.image-save').addEventListener('click', () => downloadGrassImage(section, range.today));
 
-    function loadStored() {
-      stored.clear();
-      for (const month of range.months.keys()) {
+    const openRecap = section.querySelector('.recap-open');
+    openRecap.addEventListener('click', showRecap);
+
+    function readStored(months) {
+      const entries = new Map();
+      for (const month of months.keys()) {
         const value = GM_getValue(storageKey(month), null);
-        if (value?.month === month && Array.isArray(value.daily)) stored.set(month, value);
+        if (value?.month === month && Array.isArray(value.daily)) entries.set(month, value);
       }
+      return entries;
     }
     function update() {
       refresh.disabled = controller !== null;
       refresh.setAttribute('aria-busy', String(refresh.disabled));
       refresh.textContent = controller ? '갱신 중' : '갱신';
+      openRecap.disabled = refresh.disabled;
       renderGrass(chart, summary, range, stored);
     }
-    refresh.addEventListener('click', async () => {
+    refresh.addEventListener('click', () => refreshActivity(false));
+    async function refreshActivity(annual) {
       if (controller || !document.getElementById('btn_gallog_conf')) return;
       controller = new AbortController();
       message.hidden = true;
       range = recapRange();
-      loadStored();
+      stored = readStored(range.months);
       update();
       try {
         const csrf = decodeURIComponent(document.cookie.split('; ').find(cookie => cookie.startsWith('ci_c='))?.slice(5) || '');
@@ -11345,11 +11770,13 @@
         const signal = controller.signal;
         if (!navigator.locks?.request) throw Error('갤로그 갱신을 사용할 수 없는 브라우저입니다.');
         await navigator.locks.request('dc-recap-network', {signal}, async () => {
-          loadStored();
+          stored = readStored(range.months);
           let incomplete = false;
           const currentMonth = range.today.slice(0, 7);
-          for (const [month, through] of [...range.months].reverse()) {
-            const saved = stored.get(month);
+          const requested = annual ? recapRange(true) : range;
+          const entries = readStored(requested.months);
+          for (const [month, through] of [...requested.months].reverse()) {
+            const saved = entries.get(month);
             if (month !== currentMonth && saved?.through >= through && saved.checkedOn > through) continue;
             const [y, m] = month.split('-').map(Number);
             const url = new URL('/' + accountId + '/ajax/calendar_ajax/get_history', location.origin);
@@ -11384,9 +11811,9 @@
         controller = null;
         update();
       }
-    });
+    }
     window.addEventListener('pagehide', () => controller?.abort());
-    loadStored();
+    stored = readStored(range.months);
     update();
   }
 
