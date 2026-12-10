@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.2.0
+// @version      2.2.1
 // @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 개념글 알림, 광고 숨김, 내 갤로그 잔디
 // @author       rankingbot
 // @license      MIT
@@ -28,7 +28,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.2.0";
+  const SCRIPT_VERSION = "2.2.1";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -11048,8 +11048,9 @@
     .recap-dialog[aria-busy=true] .recap-tools::before{content:'';align-self:center;width:12px;height:12px;margin-right:9px;border:2px solid #94a9ed;border-top-color:white;border-radius:50%;animation:recap-spin .8s linear infinite}
     @keyframes recap-spin{to{transform:rotate(360deg)}}
     .recap-empty{padding:22px;min-height:125px}.recap-empty p{margin:0}
-    .recap-poster{width:100%;position:relative;aspect-ratio:1080/1580;container-type:inline-size;isolation:isolate;background:#fcfaf4;color:#142347;font-family:"Noto Sans CJK KR","Malgun Gothic",sans-serif;font-weight:700}
+    .recap-poster{width:100%;position:relative;aspect-ratio:1080/1675;container-type:inline-size;isolation:isolate;background:#fcfaf4;color:#142347;font-family:"Noto Sans CJK KR","Malgun Gothic",sans-serif;font-weight:700}
     .recap-poster .print{position:absolute;display:block;line-height:1;white-space:pre;margin:0}
+    .recap-art{position:absolute;display:block}
     .recap-poster .latin{font-family:Lato,Arial,sans-serif;font-weight:900}
     .recap-owner{position:absolute;display:flex;align-items:center;gap:1.1cqw;width:58%;white-space:nowrap;line-height:1}
     .recap-avatar{display:grid;place-items:center;overflow:hidden;border-radius:50%;flex:0 0 5.2cqw;height:5.2cqw;background:#dbe6ff;color:#2547d8;font-size:2.6cqw}
@@ -11131,13 +11132,17 @@
       return {dates, posts, comments, complete, totals};
     }
 
+    function grassLevels(totals) {
+      const counts = [...totals].sort((a, b) => a - b);
+      return new Map(counts.map((count, index) => [
+        count, counts.length === 1 ? 4 : 1 + Math.round(3 * index / (counts.length - 1)),
+      ]));
+    }
+
     function renderGrass(target, summary, range, stored) {
       const firstDay = isoDay(range.start);
       const {dates, posts, comments, complete, totals} = periodData(range, stored);
-      const counts = [...totals].sort((a, b) => a - b);
-      const levels = new Map(counts.map((count, index) => [
-        count, counts.length === 1 ? 4 : 1 + Math.round(3 * index / (counts.length - 1)),
-      ]));
+      const levels = grassLevels(totals);
       summary.textContent = complete ? `최근 1년간 글 ${number.format(posts)} / 댓글 ${number.format(comments)}` : '최근 1년';
 
       const firstSunday = range.start - new Date(range.start).getUTCDay() * DAY_MS;
@@ -11276,9 +11281,9 @@
       if (!message.hidden) body.prepend(makeGrassNode('p', message.textContent));
     }
 
-    function fillRecap(body, period, {dates, posts, comments}) {
+    function fillRecap(body, period, {dates, posts, comments, totals}) {
       const months = new Map();
-      const weekdays = Array.from('월화수목금토일', name => ({name, posts:0, comments:0, days:0}));
+      const weekdays = Array.from('월화수목금토일', name => ({name, posts:0, comments:0}));
       let peak = null, streak = 0, longest = 0, streakEnd = 0;
       for (let time = period.start; time <= period.end; time += DAY_MS) {
         const date = isoDay(time);
@@ -11286,7 +11291,6 @@
         const month = Number(date.slice(5, 7));
         if (!months.has(month)) months.set(month, {name:month, posts:0, comments:0});
         const weekday = weekdays[(new Date(time).getUTCDay() + 6) % 7];
-        weekday.days++;
         if (day) {
           for (const group of [months.get(month), weekday]) {
             group.posts += day.posts;
@@ -11309,7 +11313,7 @@
 
       function position(node, x, y) {
         node.style.left = (100*x/1080) + '%';
-        node.style.top = (100*y/1580) + '%';
+        node.style.top = (100*y/1675) + '%';
         poster.append(node);
         return node;
       }
@@ -11317,7 +11321,7 @@
         const node = makeGrassNode(tag);
         node.className = tag === 'span' ? 'print' : 'recap-hit';
         node.style.width = (100*w/1080) + '%';
-        node.style.height = (100*h/1580) + '%';
+        node.style.height = (100*h/1675) + '%';
         node.style.backgroundColor = color;
         return position(node, x, y);
       }
@@ -11353,16 +11357,15 @@
           selected = button;
           button.setAttribute('aria-pressed','true');
           detail.textContent = description;
-          detail.style.top = (100*y/1580) + '%';
+          detail.style.top = (100*y/1675) + '%';
           detail.hidden = false;
         });
       }
 
-      box(0,0,1080,450,blue);
-      label(52,36,'디시인사이드',34,'white');
+      box(0,0,1080,340,blue);
+      label(52,36,'디시 리캡',38,'white','left','','h2');
       label(1028,42,`${dotDate(isoDay(period.start))} — ${dotDate(period.today)}`,23,light,'right','latin recap-period');
       box(52,88,976,2,'#7390f2');
-      label(52,118,'디시 리캡',51,'white','left','','h2');
       const nickname = document.querySelector('#top_bg .galler_info .nick_name')?.textContent.trim() || '';
       const owner = makeGrassNode('div');
       owner.className = 'recap-owner';
@@ -11380,7 +11383,7 @@
       code.className = 'recap-code latin';
       code.title = accountId;
       owner.append(code);
-      position(owner,54,184);
+      position(owner,54,107);
       const photo = document.querySelector('#top_bg .photo img#profile_img');
       if (photo) {
         const showPhoto = () => {
@@ -11396,33 +11399,69 @@
         if (photo.complete) showPhoto();
         else photo.addEventListener('load', showPhoto, {once:true});
       }
-      label(52,270,'총활동량',25,'white');
-      label(47,306,fmt(total),122,'white','left','latin recap-total');
-      balloon(700,199,16,'#132a94','#7593ff');
-      balloon(785,138,18,'#a6c4ff',blue);
-      label(1028,394,`글 ${fmt(posts)}   /   댓글 ${fmt(comments)}`,23,'white','right');
+      label(47,174,fmt(total),122,'white','left','latin recap-total');
+      balloon(700,147,16,'#132a94','#7593ff');
+      balloon(785,86,18,'#a6c4ff',blue);
+      label(52,288,`글 ${fmt(posts)}   ·   댓글 ${fmt(comments)}`,29,'white');
 
-      label(52,495,'월별 활동량',40,ink,'left','','h3');
+      const levels = grassLevels(totals);
+      const firstSunday = period.start - new Date(period.start).getUTCDay()*DAY_MS;
+      const grass = makeGrassNode('div');
+      grass.className = 'recap-grass';
+      grass.setAttribute('role','group');
+      grass.setAttribute('aria-label','일별 활동 잔디');
+      poster.append(grass);
+      const shades = ['#e5eaf7','#c2cbf1','#8b9dda','#5468b5','#303d7f'];
+      for (const month of [1,4,7,10]) {
+        const start = Date.UTC(new Date(period.start).getUTCFullYear(),month-1,1);
+        if (start > period.end) break;
+        const week = Math.floor((start-firstSunday)/(7*DAY_MS));
+        label(82+18*week,369,month+'월',23,'#4e5d73');
+      }
+      for (const [row,name] of [[1,'월'],[3,'수'],[5,'금']]) label(52,399+18*row,name,19,'#4e5d73');
+      for (let time = period.start; time <= period.end; time += DAY_MS) {
+        const index = (time-firstSunday)/DAY_MS;
+        const date = isoDay(time);
+        const day = dates.get(date);
+        const tile = box(82+18*Math.floor(index/7),399+18*(index%7),15,15,shades[levels.get(day?.total) ?? 0]);
+        tile.dataset.date = date;
+        tile.title = `${date} · 글 ${fmt(day?.posts ?? 0)} / 댓글 ${fmt(day?.comments ?? 0)}`;
+        grass.append(tile);
+      }
+
+      box(0,545,1080,238,ink);
+      box(540,579,1,165,'#586780');
+      label(52,581,'가장 많이 활동한 날',26,light);
+      const peakDay = peak ? new Date(peak.date) : null;
+      const peakLabel = peak ? `${peakDay.getUTCMonth()+1}월 ${peakDay.getUTCDate()}일` : '—';
+      const link = label(49,627,peakLabel,60,'white','left','peak',peak ? 'a' : 'span');
+      if (peak) link.href = `/${accountId}?date=${peak.date.replaceAll('-','')}`;
+      label(52,722,`글 ${fmt(peak?.posts ?? 0)}  ·  댓글 ${fmt(peak?.comments ?? 0)}  ·  총 ${fmt(peak?.total ?? 0)}건`,22,'white');
+      label(578,581,'최장 연속 활동',26,light);
+      label(576,627,longest+'일',60,'white','left','streak');
+      if (longest) label(578,722,`${dotDate(isoDay(streakEnd-(longest-1)*DAY_MS))} — ${dotDate(isoDay(streakEnd))}`,24,'white','left','latin');
+
+      label(52,828,'월별 활동량',40,ink,'left','','h3');
       for (const [x,title,color] of [[858,'글',blue],[943,'댓글',orange]]) {
-        box(x,508,16,16,color);
-        label(x+23,504,title,21);
+        box(x,841,16,16,color);
+        label(x+23,837,title,21);
       }
       const monthly = [...months.values()];
       const max = Math.max(...monthly.map(sum));
       const unit = 10**Math.max(0,Math.floor(Math.log10(Math.max(1,max)))-1);
       const tick = Math.max(unit, Math.ceil(max/2/unit)*unit);
       for (let i=0;i<3;i++) {
-        const y = 795-i*106;
+        const y = 1128-i*106;
         box(145,y,883,1,grid);
         label(131,y-8,fmt(tick*i),18,'#4e5d73','right','latin');
       }
       monthly.forEach((row,i) => {
         const x = 145+(i+.5)*883/12;
         const h = Math.round(sum(row)*106/tick), p = Math.round(row.posts*106/tick);
-        box(x-20,795-h,40,h-p,orange);
-        box(x-20,795-p,40,p,blue);
-        label(x,810,row.name+'월',20,ink,'center');
-        const link = box(x-33,580,66,260,'transparent','a');
+        box(x-20,1128-h,40,h-p,orange);
+        box(x-20,1128-p,40,p,blue);
+        label(x,1143,row.name+'월',20,ink,'center');
+        const link = box(x-33,913,66,260,'transparent','a');
         link.href = `/${accountId}/posting?date=${period.today.slice(0,4)}${String(row.name).padStart(2,'0')}01`;
         link.dataset.chart = 'month';
         link.title = `${row.name}월 · 글 ${fmt(row.posts)} / 댓글 ${fmt(row.comments)} · 1일 게시글 보기`;
@@ -11436,44 +11475,79 @@
       monthlyRecords.forEach(([title,color,count,unit], index) => {
         const best = monthly.reduce((a,b) => count(b) > count(a) ? b : a);
         const x = 52 + index*329;
-        box(x,847,6,58,color);
-        label(x+18,847,title,23,ink,'left','monthly-record-title');
-        label(x+18,878,count(best) ? `${best.name}월 · ${fmt(count(best))}${unit}` : '—',27,ink,'left','monthly-record-value');
+        box(x,1180,6,58,color);
+        label(x+18,1180,title,23,ink,'left','monthly-record-title');
+        label(x+18,1211,count(best) ? `${best.name}월 · ${fmt(count(best))}${unit}` : '—',27,ink,'left','monthly-record-value');
       });
 
-      box(0,928,1080,238,ink);
-      box(540,962,1,165,'#586780');
-      label(52,964,'가장 많이 활동한 날',26,light);
-      const peakDay = peak ? new Date(peak.date) : null;
-      const peakLabel = peak ? `${peakDay.getUTCMonth()+1}월 ${peakDay.getUTCDate()}일` : '—';
-      const link = label(49,1010,peakLabel,60,'white','left','peak',peak ? 'a' : 'span');
-      if (peak) link.href = `/${accountId}?date=${peak.date.replaceAll('-','')}`;
-      label(52,1105,`글 ${fmt(peak?.posts ?? 0)}  ·  댓글 ${fmt(peak?.comments ?? 0)}  ·  총 ${fmt(peak?.total ?? 0)}건`,22,'white');
-      label(578,964,'최장 연속 활동',26,light);
-      label(576,1010,longest+'일',60,'white','left','streak');
-      if (longest) label(578,1105,`${dotDate(isoDay(streakEnd-(longest-1)*DAY_MS))} — ${dotDate(isoDay(streakEnd))}`,24,'white','left','latin');
+      label(52,1305,'요일별 비중',34,ink,'left','','h3');
+      label(633,1305,'글과 댓글의 비중',34,ink,'left','','h3');
+      box(592,1307,1,234,grid);
+      if (total) {
+        const chart = makeGrassNode('canvas');
+        chart.className = 'recap-art weekday-pie';
+        chart.width = 520;
+        chart.height = 215;
+        chart.style.width = (100*chart.width/1080) + '%';
+        chart.style.height = (100*chart.height/1675) + '%';
+        chart.setAttribute('aria-hidden','true');
+        position(chart,52,1345);
 
-      label(52,1210,'요일별 평균',34,ink,'left','','h3');
-      label(633,1210,'글과 댓글의 비중',34,ink,'left','','h3');
-      box(592,1212,1,234,grid);
-      const averages = weekdays.map(row => ({name:row.name,posts:row.posts/(row.days || 1),comments:row.comments/(row.days || 1)}));
-      const best = averages.reduce((a,b) => sum(b)>sum(a) ? b : a);
-      const scale = 104/Math.max(1,sum(best));
-      averages.forEach((row,i) => {
-        const x = 80+i*70, h = Math.round(sum(row)*scale), p = Math.round(row.posts*scale);
-        box(x-17,1375-h,34,h-p,orange);
-        box(x-17,1375-p,34,p,blue);
-        label(x,1387,row.name,21,row === best && total ? blue : ink,'center');
-        const rounded = value => fmt(Math.round(value*10)/10);
-        weekdayControl(x-32,1260,64,161,`${row.name}요일 평균 · 글 ${rounded(row.posts)} / 댓글 ${rounded(row.comments)}`);
-      });
-      label(52,1442,total ? `${best.name}요일 평균 ${fmt(Math.round(sum(best)*10)/10)}건` : '활동 없음',23);
+        const ctx = chart.getContext('2d');
+        const cx = 248, cy = 105, radius = 94;
+        const palette = ['#a4b9f4','#c6d2fa','#899fea','#bacafb','#dce5fa',blue,'#303d7f'];
+        const sides = {left:[],right:[]};
+        let angle = -Math.PI/2;
+        weekdays.forEach((row,index) => {
+          const count = sum(row);
+          if (!count) return;
+          const end = angle + 2*Math.PI*count/total;
+          ctx.beginPath();
+          ctx.moveTo(cx,cy);
+          ctx.arc(cx,cy,radius,angle,end);
+          ctx.closePath();
+          ctx.fillStyle = palette[index];
+          ctx.fill();
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = '#fcfaf4';
+          ctx.stroke();
+          const middle = (angle+end)/2;
+          const dx = Math.cos(middle), dy = Math.sin(middle);
+          sides[dx >= 0 ? 'right' : 'left'].push({row,count,dx,dy});
+          angle = end;
+        });
+        for (const [side, labels] of Object.entries(sides)) {
+          labels.sort((a,b) => a.dy-b.dy);
+          const sign = side === 'right' ? 1 : -1;
+          const align = sign > 0 ? 'left' : 'right';
+          const lineEnd = cx+sign*142;
+          let previous = -14;
+          labels.forEach(({row,count,dx,dy},index) => {
+            const y = Math.max(previous+30, Math.min(207-(labels.length-index-1)*30, cy+(radius+14)*dy));
+            previous = y;
+            ctx.beginPath();
+            ctx.moveTo(cx+(radius+1)*dx,cy+(radius+1)*dy);
+            ctx.lineTo(cx+(radius+12)*dx,cy+(radius+12)*dy);
+            ctx.lineTo(cx+sign*124,y);
+            ctx.lineTo(lineEnd,y);
+            ctx.strokeStyle = '#576986';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            const text = `${row.name} ${Math.floor(100*count/total)}%`;
+            const x = 52+lineEnd+sign*10;
+            label(x,1345+y-12,text,24,ink,align,'weekday-share');
+            weekdayControl(sign > 0 ? x-2 : x-79,1345+y-15,81,29,`${row.name}요일 ${fmt(count)}건 · ${Math.floor(100*count/total)}%`);
+          });
+        }
+      } else {
+        label(52,1410,'활동 없음',23);
+      }
       const split = total ? Math.round(390*posts/total) : 0;
-      box(633,1306,split,43,blue);
-      box(633+split,1306,390-split,43,total ? orange : grid);
-      label(633,1371,`글   ${(total ? 100*posts/total : 0).toFixed(1)}%`,25,blue,'left','post-share');
-      label(1025,1371,`댓글   ${(total ? 100*comments/total : 0).toFixed(1)}%`,25,ink,'right','comment-share');
-      box(52,1511,976,2,ink);
+      box(633,1401,split,43,blue);
+      box(633+split,1401,390-split,43,total ? orange : grid);
+      label(633,1466,`글   ${(total ? 100*posts/total : 0).toFixed(1)}%`,25,blue,'left','post-share');
+      label(1025,1466,`댓글   ${(total ? 100*comments/total : 0).toFixed(1)}%`,25,ink,'right','comment-share');
+      box(52,1606,976,2,ink);
       poster.append(detail);
     }
 
@@ -11524,7 +11598,7 @@
     async function downloadRecapPoster(poster, year) {
       const canvas = document.createElement('canvas');
       canvas.width = 1080;
-      canvas.height = 1580;
+      canvas.height = 1675;
       const ctx = canvas.getContext('2d');
       const bounds = poster.getBoundingClientRect();
       const scale = canvas.width / bounds.width;
@@ -11547,13 +11621,17 @@
         ctx.fillText(text, rect.left - bounds.left + (center ? rect.width/2 : 0),
           rect.top - bounds.top + rect.height/2);
       }
-      for (const node of poster.querySelectorAll('.print,.recap-nick,.recap-code')) {
+      for (const node of poster.querySelectorAll('.print,.recap-art,.recap-nick,.recap-code')) {
         if (node.textContent) {
           drawText(node, node.textContent);
         } else {
           const rect = node.getBoundingClientRect();
-          ctx.fillStyle = getComputedStyle(node).backgroundColor;
-          ctx.fillRect(rect.left-bounds.left, rect.top-bounds.top, rect.width, rect.height);
+          if (node instanceof HTMLCanvasElement) {
+            ctx.drawImage(node, rect.left-bounds.left, rect.top-bounds.top, rect.width, rect.height);
+          } else {
+            ctx.fillStyle = getComputedStyle(node).backgroundColor;
+            ctx.fillRect(rect.left-bounds.left, rect.top-bounds.top, rect.width, rect.height);
+          }
         }
       }
       const avatar = poster.querySelector('.recap-avatar');
