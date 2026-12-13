@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.2.2
-// @description  갤러리 UI 변경, 즐겨찾기·최근 방문 갤러리 UI개선, 단축키, 개념글 알림, 광고 숨김, 내 갤로그 잔디
+// @version      2.2.3
+// @description  디시인사이드 전반적인 UI 변경, 단축키, 개념글 알림, 광고 숨김, 디시 리캡, 차단 닉네임 숨김
 // @author       rankingbot
 // @license      MIT
 // @homepageURL  https://sleazyfork.org/ko/scripts/581303
@@ -28,7 +28,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.2.2";
+  const SCRIPT_VERSION = "2.2.3";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
@@ -11079,7 +11079,8 @@
     .gallery-bar{grid-column:2/-1;height:5px;background:#e2e7f5;border-radius:4px;overflow:hidden}
     .gallery-bar i{display:block;height:100%;background:#a4b9f4}
     .gallery-ranks li:first-child i{background:#2547d8}
-    .gallery-more,.gallery-stop{background:transparent;color:#3b4890}
+    .gallery-more,.gallery-stop,.gallery-modes button[aria-pressed="false"]{background:transparent;color:#3b4890}
+    .gallery-modes{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:12px}
     .gallery-more{margin-top:12px}
     .gallery-message,.gallery-progress{margin:8px 0 0}
     .gallery-progress{color:#485371}
@@ -11241,8 +11242,8 @@
     const recapLock = 'dc-recap-network';
     const recapEmptyKey = 'dcui:gallog-recap:empty';
     const galleryResultKey = `dcui:gallog-recap:galleries:v1:${accountId}:2026`;
-    const galleryCheckpointKey = galleryResultKey + ':checkpoint';
-    const postingUrl = new URL(`/${accountId}/posting`,location.origin);
+    const galleryCommentResultKey = galleryResultKey.replace(':galleries:',':gallery-comments:');
+    const galleryModes = {total:'합계',posts:'글',comments:'댓글'};
     const galleryFamilies = {G:'main', E:'mgallery', N:'mini', P:'person'};
     class EmptyRecapResponse extends Error {}
 
@@ -11253,13 +11254,13 @@
       return `https://gall.dcinside.com${family === 'main' ? '' : '/' + family}/board/lists/?id=${encodeURIComponent(code)}`;
     }
 
-    function parseGalleryPosts(html, url) {
+    function parseGalleryActivity(html, url, listUrl, kind) {
       const doc = new DOMParser().parseFromString(html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
         .replace(/<\/?(?:img|iframe|link|video|audio|source|embed|object)\b[^>]*>/gi, ''), 'text/html');
-      const scope = doc.querySelector('.gallog_cont.postings');
-      const owner = doc.querySelector('.gallog_menu .posting a[href]');
+      const scope = doc.querySelector(kind === 'posts' ? '.gallog_cont.postings' : '.gallog_cont.comments');
+      const owner = doc.querySelector(`.gallog_menu .${kind === 'posts' ? 'posting' : 'comment'} a[href]`);
       const totalText = scope?.querySelector('.choice_sect button.on .num')?.textContent.trim() ?? '';
-      if (!scope || !owner || new URL(owner.getAttribute('href'), url).href !== postingUrl.href || !/^\([\d,]+\)$/.test(totalText)) {
+      if (!scope || !owner || new URL(owner.getAttribute('href'), url).href !== listUrl.href || !/^\([\d,]+\)$/.test(totalText)) {
         throw Error('게시글 목록을 확인할 수 없습니다.');
       }
       const total = Number(totalText.replace(/\D/g,''));
@@ -11274,7 +11275,7 @@
         if (link.getAttribute('href') === '#') continue;
         const target = new URL(link.getAttribute('href'), url);
         const number = Number(target.searchParams.getAll('p').at(-1));
-        if (target.origin !== postingUrl.origin || target.pathname.replace(/\/$/,'') !== postingUrl.pathname
+        if (target.origin !== listUrl.origin || target.pathname.replace(/\/$/,'') !== listUrl.pathname
           || [...target.searchParams.keys()].some(key => key !== 'p') || !Number.isSafeInteger(number) || number < 1) {
           throw Error('게시글 페이지 주소가 올바르지 않습니다.');
         }
@@ -11320,38 +11321,42 @@
       return galleries;
     }
 
-    async function collectRecapGalleries(period, activity, signal) {
+    async function collectRecapGalleries(period, activity, kind, signal) {
       if (!activity.complete) throw Error('연간 달력을 먼저 갱신해 주세요.');
-      if (!activity.posts) return [];
+      const count = activity[kind];
+      if (!count) return [];
+      const isPosts = kind === 'posts';
+      const listUrl = new URL(`/${accountId}/${isPosts ? 'posting' : 'comment'}`,location.origin);
+      const checkpointKey = (isPosts ? galleryResultKey : galleryCommentResultKey) + ':checkpoint';
       const start = isoDay(period.start), end = isoDay(period.end);
-      const readPage = async url => parseGalleryPosts(await fetchRecapText(url,signal),url);
-      const first = await readPage(postingUrl);
-      const outside = first.total - activity.posts;
-      if (outside < 0) throw Error('달력과 목록의 게시글 수가 다릅니다.');
+      const readPage = async url => parseGalleryActivity(await fetchRecapText(url,signal),url,listUrl,kind);
+      const first = await readPage(listUrl);
+      const outside = first.total - count;
+      if (outside < 0) throw Error('달력과 목록의 활동 수가 다릅니다.');
       const beginsInYear = first.records.every(({date})=>date >= start && date <= end);
       const latestInYear = first.records[0]?.date <= end;
-      const forwardCost = Math.ceil(activity.posts/20)-1;
-      const reverse = latestInYear && outside > 0 && first.last && 2+Math.ceil(outside/20) < forwardCost;
-      const allTime = !outside && beginsInYear && forwardCost > 0;
+      const forwardCost = Math.ceil(count/20)-1;
+      const reverse = isPosts && latestInYear && outside > 0 && first.last && 2+Math.ceil(outside/20) < forwardCost;
+      const allTime = isPosts && !outside && beginsInYear && forwardCost > 0;
       let galleries = reverse || allTime ? parseGalleryTotals(await fetchRecapText(
         new URL(`/${accountId}/ajax/config_ajax/load_config`,location.origin),signal,
         {method:'POST',headers:{'X-Requested-With':'XMLHttpRequest'},body:new URLSearchParams({ci_t:recapCsrf()})}),first.total) : new Map();
       if (!allTime) {
-        const byDate = [...activity.dates].map(([date,day])=>[date,day.posts]);
+        const byDate = [...activity.dates].map(([date,day])=>[date,day[kind]]);
         const pageSignature = page => JSON.stringify([page.page,page.total,page.records.map(row=>[row.key,row.id,row.date])]);
         const snapshot = JSON.stringify([start,end,byDate,reverse,pageSignature(first),
           first.last?.href,[...galleries].map(([id,row])=>[id,row.posts]).sort()]);
-        const checkpoint = GM_getValue(galleryCheckpointKey,null);
+        const checkpoint = GM_getValue(checkpointKey,null);
         let expected = new Map(byDate);
         let seen = new Set();
-        let remaining = reverse ? outside : activity.posts;
+        let remaining = reverse ? outside : count;
         let priorDate;
         let requests = 1;
-        let href = reverse ? first.last : postingUrl;
+        let href = reverse ? first.last : listUrl;
         let current;
         if (checkpoint?.snapshot === snapshot) {
           const previousHref = new URL(checkpoint.href);
-          const previous = previousHref.href === postingUrl.href ? first : await readPage(previousHref);
+          const previous = previousHref.href === listUrl.href ? first : await readPage(previousHref);
           const next = reverse ? previous.previous : previous.next;
           if (next && pageSignature(previous) === checkpoint.page) {
             expected = new Map(checkpoint.expected);
@@ -11360,50 +11365,52 @@
             ({remaining,priorDate,requests} = checkpoint);
             href = next;
             current = await readPage(href);
-            if (current.page !== previous.page + (reverse ? -1 : 1)) throw Error('게시글 페이지 순서가 달라졌습니다.');
+            if (current.page !== previous.page + (reverse ? -1 : 1)) throw Error('활동 페이지 순서가 달라졌습니다.');
             requests++;
           }
         }
         if (!current) {
           current = reverse ? await readPage(href) : first;
-          if (reverse && current.next) throw Error('마지막 게시글 페이지를 확인할 수 없습니다.');
+          if (reverse && current.next) throw Error('마지막 활동 페이지를 확인할 수 없습니다.');
         }
         let boundary = false;
         while (true) {
-          if (current.total !== first.total) throw Error('전체 게시글 수가 달라졌습니다.');
+          if (current.total !== first.total) throw Error('전체 활동 수가 달라졌습니다.');
           const records = reverse ? [...current.records].reverse() : current.records;
           for (const row of records) {
-            if (seen.has(row.key) || (priorDate && (reverse ? row.date < priorDate : row.date > priorDate))) throw Error('게시글 순서가 달라졌습니다.');
+            if (seen.has(row.key) || (priorDate && (reverse ? row.date < priorDate : row.date > priorDate))) throw Error('활동 순서가 달라졌습니다.');
             seen.add(row.key);
             priorDate = row.date;
             if (reverse ? row.date >= start : row.date < start) { boundary = true; break; }
             if (!reverse && row.date > end) continue;
             const gallery = galleries.get(row.id);
-            if (!remaining || (reverse ? !gallery?.posts : !expected.get(row.date))) throw Error('달력과 목록의 게시글 수가 다릅니다.');
+            if (!remaining || (reverse ? !gallery?.[kind] : !expected.get(row.date))) throw Error('달력과 목록의 활동 수가 다릅니다.');
             if (reverse) {
-              gallery.posts--;
+              gallery[kind]--;
             } else {
               expected.set(row.date,expected.get(row.date)-1);
-              galleries.set(row.id,{id:row.id,name:gallery?.name ?? row.name,posts:(gallery?.posts ?? 0)+1});
+              galleries.set(row.id,{id:row.id,name:gallery?.name ?? row.name,[kind]:(gallery?.[kind] ?? 0)+1});
             }
             remaining--;
           }
           const next = reverse ? current.previous : current.next;
           if (boundary || !next) break;
-          if (requests >= 240) throw Error('집계를 완료하지 못했습니다.');
+          if (isPosts && requests >= 240) throw Error('집계를 완료하지 못했습니다.');
           signal.throwIfAborted();
-          GM_setValue(galleryCheckpointKey,{snapshot,href:href.href,page:pageSignature(current),expected:[...expected],
-            seen:[...seen],galleries:[...galleries],remaining,priorDate,requests});
+          if (isPosts || requests === 1 || requests % 5 === 0) {
+            GM_setValue(checkpointKey,{snapshot,href:href.href,page:pageSignature(current),expected:[...expected],
+              seen:[...seen],galleries:[...galleries],remaining,priorDate,requests});
+          }
           const nextPage = await readPage(next);
-          if (nextPage.page !== current.page + (reverse ? -1 : 1)) throw Error('게시글 페이지 순서가 달라졌습니다.');
+          if (nextPage.page !== current.page + (reverse ? -1 : 1)) throw Error('활동 페이지 순서가 달라졌습니다.');
           current = nextPage;
           href = next;
           requests++;
         }
-        if (remaining || (reverse && !boundary)) throw Error('연간 게시글 수를 확인할 수 없습니다.');
+        if (remaining || (reverse && !boundary)) throw Error('연간 활동 수를 확인할 수 없습니다.');
       }
-      const rows = [...galleries.values()].filter(row=>row.posts>0).sort((a,b)=>b.posts-a.posts || a.id.localeCompare(b.id));
-      if (rows.reduce((sum,row)=>sum+row.posts,0) !== activity.posts) throw Error('연간 갤러리 합계가 달력과 다릅니다.');
+      const rows = [...galleries.values()].filter(row=>row[kind]>0).sort((a,b)=>b[kind]-a[kind] || a.id.localeCompare(b.id));
+      if (rows.reduce((sum,row)=>sum+row[kind],0) !== count) throw Error('연간 갤러리 합계가 달력과 다릅니다.');
       return rows;
     }
 
@@ -11425,89 +11432,138 @@
       return {end:intervals*step,ticks:Array.from({length:intervals+1},(_,index)=>index*step)};
     }
 
-    function createGalleryCard(dialog, period) {
+    function createGalleryCard(dialog, period, initialActivity) {
       const card = makeGrassNode('section');
       card.className = 'recap-galleries';
-      card.innerHTML = '<header><h3>많이 쓴 갤러리</h3><button type="button" class="gallery-stop" hidden>중단</button></header><p class="gallery-progress" role="status" hidden>갤러리 집계 중입니다. 완료될 때까지 새로고침하지 마세요.</p><div class="gallery-axis" aria-hidden="true" hidden></div><ol class="gallery-ranks"></ol><button type="button" class="gallery-more" aria-expanded="false" hidden>전체 보기</button><p class="gallery-message" role="status" hidden></p>';
+      card.innerHTML = '<header><h3>많이 쓴 갤러리</h3><button type="button" class="gallery-stop" hidden>중단</button></header><div class="gallery-modes" role="group" aria-label="갤러리 순위 기준"></div><p class="gallery-progress" role="status" hidden>갤러리 집계 중입니다. 완료될 때까지 새로고침하지 마세요.</p><div class="gallery-axis" aria-hidden="true" hidden></div><ol class="gallery-ranks"></ol><button type="button" class="gallery-more" aria-expanded="false" hidden>전체 보기</button><p class="gallery-message" role="status" hidden></p>';
       const stop = card.querySelector('.gallery-stop');
       const list = card.querySelector('.gallery-ranks');
       const more = card.querySelector('.gallery-more');
       const status = card.querySelector('.gallery-message');
       const progress = card.querySelector('.gallery-progress');
       const axis = card.querySelector('.gallery-axis');
-      function loadRows() {
-        const stored = GM_getValue(galleryResultKey,null);
-        const saved = stored?.rows;
-        if (Array.isArray(saved) && saved.every(row=>galleryPageUrl(row.id) && typeof row.name === 'string'
-            && Number.isSafeInteger(row.posts) && row.posts>0) && saved.reduce((sum,row)=>sum+row.posts,0) === stored.posts) {
-          return galleryLabels(saved);
-        }
-        return null;
-      }
-      let rows = loadRows();
-      const hasCheckpoint = () => Boolean(GM_getValue(galleryCheckpointKey,null));
-      let pending = (!rows || hasCheckpoint()) && !GM_getValue(recapEmptyKey,false);
+      const modeButtons = new Map();
+      const resultKeys = {posts:galleryResultKey,comments:galleryCommentResultKey};
+      let activity = initialActivity;
+      let results = {};
+      let mode = 'total';
+      let ranks = null;
+      const failed = new Set();
       let expanded = false;
       let controller;
 
+      function dateCounts(kind) {
+        return JSON.stringify([...activity.dates].filter(([,day])=>day[kind]).sort()
+          .map(([date,day])=>[date,day[kind]]));
+      }
+
+      function readResult(kind) {
+        if (!activity.complete) return null;
+        const stored = GM_getValue(resultKeys[kind],null);
+        const rows = stored?.rows;
+        if (Array.isArray(rows) && (stored.byDate === undefined
+            ? !stored.through || stored[kind] === activity[kind]
+            : stored[kind] === activity[kind] && stored.byDate === dateCounts(kind))
+            && rows.every(row=>galleryPageUrl(row.id) && typeof row.name === 'string'
+            && Number.isSafeInteger(row[kind]) && row[kind]>0)
+            && rows.reduce((sum,row)=>sum+row[kind],0) === stored[kind]) return rows;
+        return activity[kind] === 0 ? [] : null;
+      }
+
       function draw() {
-        progress.hidden = !pending && !controller;
+        progress.hidden = !controller;
         stop.hidden = !controller;
-        const scale = rows?.length ? galleryScale(rows[0].posts) : null;
-        const total = rows?.reduce((sum,row)=>sum+row.posts,0) ?? 0;
+        for (const [kind,button] of modeButtons) button.setAttribute('aria-pressed',String(mode===kind));
+        const sources = mode === 'total' ? ['posts','comments'] : [mode];
+        ranks = null;
+        if (sources.every(kind=>results[kind])) {
+          const combined = new Map();
+          for (const kind of sources) {
+            for (const row of results[kind]) {
+              const previous = combined.get(row.id);
+              combined.set(row.id,{id:row.id,name:previous?.name ?? row.name,count:(previous?.count ?? 0)+row[kind]});
+            }
+          }
+          ranks = galleryLabels([...combined.values()].sort((a,b)=>b.count-a.count || a.id.localeCompare(b.id)));
+        }
+        const scale = ranks?.length ? galleryScale(ranks[0].count) : null;
+        const total = ranks?.reduce((sum,row)=>sum+row.count,0) ?? 0;
         axis.hidden = !scale;
         axis.replaceChildren(...(scale?.ticks ?? []).map(tick=>makeGrassNode('span',number.format(tick))));
-        more.hidden = !rows || rows.length<=5;
+        more.hidden = !ranks || ranks.length<=5;
         more.setAttribute('aria-expanded',String(expanded));
         more.textContent = expanded ? '접기' : '전체 보기';
+        const unavailable = sources.some(kind=>failed.has(kind));
+        status.hidden = !unavailable && ranks?.length !== 0;
+        status.textContent = unavailable ? '갤러리 집계를 불러오지 못했습니다.' : '활동 기록이 없습니다.';
         list.replaceChildren();
-        for (const [index,row] of (rows ?? []).slice(0,expanded ? undefined : 5).entries()) {
+        for (const [index,row] of (ranks ?? []).slice(0,expanded ? undefined : 5).entries()) {
           const item = makeGrassNode('li');
           const link = makeGrassNode('a',row.label);
           link.href = galleryPageUrl(row.id);
           link.title = row.label;
           link.target = '_blank';
           link.rel = 'noopener';
-          const posts = makeGrassNode('span',galleryCountText(row.posts,index,total));
+          const count = makeGrassNode('span',galleryCountText(row.count,index,total));
           const bar = makeGrassNode('span');
           bar.className = 'gallery-bar';
           bar.setAttribute('aria-hidden','true');
           const fill = makeGrassNode('i');
-          fill.style.width = `${100*row.posts/scale.end}%`;
+          fill.style.width = `${100*row.count/scale.end}%`;
           bar.append(fill);
-          item.append(makeGrassNode('span',String(index+1)),link,posts,bar);
+          item.append(makeGrassNode('span',String(index+1)),link,count,bar);
           list.append(item);
         }
       }
 
+      for (const [kind,label] of Object.entries(galleryModes)) {
+        const button = makeGrassNode('button',label);
+        button.type = 'button';
+        button.addEventListener('click',()=>{
+          mode = kind;
+          expanded = false;
+          draw();
+        });
+        modeButtons.set(kind,button);
+        card.querySelector('.gallery-modes').append(button);
+      }
       more.addEventListener('click',()=>{
         expanded = !expanded;
         draw();
       });
-      async function runGalleryCollection(activity) {
+      async function runGalleryCollection() {
         if (controller || !document.getElementById('btn_gallog_conf')) return;
         controller = new AbortController();
         const {signal} = controller;
-        status.hidden = true;
         draw();
         try {
           await navigator.locks.request(recapLock,{signal},async ()=>{
-            signal.throwIfAborted();
-            if (GM_getValue(recapEmptyKey,false)) return;
-            const saved = loadRows();
-            if (saved && !hasCheckpoint()) { rows = saved; return; }
-            const result = await collectRecapGalleries(period,activity,signal);
-            signal.throwIfAborted();
-            GM_setValue(galleryResultKey,{through:isoDay(period.end),posts:activity.posts,rows:result});
-            GM_deleteValue(galleryCheckpointKey);
-            rows = galleryLabels(result);
+            for (const [kind,key] of Object.entries(resultKeys)) {
+              signal.throwIfAborted();
+              if (GM_getValue(recapEmptyKey,false)) return;
+              const checkpoint = key + ':checkpoint';
+              const saved = readResult(kind);
+              if (saved && !GM_getValue(checkpoint,null)) {
+                results[kind] = saved;
+                continue;
+              }
+              try {
+                const rows = await collectRecapGalleries(period,activity,kind,signal);
+                signal.throwIfAborted();
+                GM_setValue(key,{through:isoDay(period.end),byDate:dateCounts(kind),[kind]:activity[kind],rows});
+                GM_deleteValue(checkpoint);
+                results[kind] = rows;
+                draw();
+              } catch (error) {
+                if (signal.aborted) throw error;
+                failed.add(kind);
+                if (error instanceof EmptyRecapResponse) throw error;
+                console.warn('DC UI 갤러리 집계',error);
+              }
+            }
           });
         } catch (error) {
-          if (!signal.aborted) {
-            console.warn('DC UI 갤러리 집계',error);
-            status.textContent = '갤러리 집계를 불러오지 못했습니다.';
-            status.hidden = false;
-          }
+          if (!signal.aborted) console.warn('DC UI 갤러리 집계',error);
         } finally {
           controller = null;
           draw();
@@ -11520,17 +11576,21 @@
         lifecycle.abort();
       },{once:true});
       window.addEventListener('pagehide',()=>controller?.abort(),{signal:lifecycle.signal});
+      for (const kind of Object.keys(resultKeys)) results[kind] = readResult(kind);
       draw();
       dialog.append(card);
       return {
-        ready:activity=>{
-          const resume = pending && activity.complete && !GM_getValue(recapEmptyKey,false);
-          pending = false;
-          if (resume) void runGalleryCollection(activity);
-          else draw();
+        ready:updated=>{
+          activity = updated;
+          for (const kind of Object.keys(resultKeys)) results[kind] = readResult(kind);
+          if (activity.complete && !GM_getValue(recapEmptyKey,false)
+              && Object.entries(resultKeys).some(([kind,key])=>!results[kind] || GM_getValue(key+':checkpoint',null))) {
+            void runGalleryCollection();
+          } else draw();
         },
-        top:()=>rows?.slice(0,5) ?? [],
-        total:()=>rows?.reduce((sum,row)=>sum+row.posts,0) ?? 0,
+        top:()=>ranks?.slice(0,5) ?? [],
+        total:()=>ranks?.reduce((sum,row)=>sum+row.count,0) ?? 0,
+        label:()=>galleryModes[mode],
       };
     }
 
@@ -11550,7 +11610,7 @@
         save.setAttribute('aria-busy','true');
         errorMessage.textContent = '';
         try {
-          await downloadRecapPoster(body.querySelector('.recap-poster'), year.today.slice(0,4), galleries?.top(),galleries?.total());
+          await downloadRecapPoster(body.querySelector('.recap-poster'), year.today.slice(0,4), galleries?.top(),galleries?.total(),galleries?.label());
         } catch (error) {
           errorMessage.textContent = '이미지를 저장하지 못했습니다.';
           console.warn('DC UI 리캡 이미지', error);
@@ -11578,7 +11638,7 @@
         dialog.remove();
         if (!openRecap.disabled) openRecap.focus();
       }, {once:true});
-      const galleries = year.months.size ? createGalleryCard(dialog,year) : null;
+      const galleries = year.months.size ? createGalleryCard(dialog,year,data) : null;
       root.append(dialog);
       dialog.showModal();
       if (!year.months.size) return;
@@ -11931,7 +11991,7 @@
       }
     }
 
-    async function downloadRecapPoster(poster, year, galleryRows = [], galleryTotal = 0) {
+    async function downloadRecapPoster(poster, year, galleryRows = [], galleryTotal = 0, galleryMode) {
       const canvas = document.createElement('canvas');
       canvas.width = 1080;
       canvas.height = 1675 + (galleryRows.length ? 130+galleryRows.length*68 : 0);
@@ -11999,8 +12059,8 @@
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.font = '700 34px "Malgun Gothic", sans-serif';
-        ctx.fillText('많이 쓴 갤러리',52,1700);
-        const scale = galleryScale(galleryRows[0].posts);
+        ctx.fillText(`많이 쓴 갤러리 · ${galleryMode}`,52,1700);
+        const scale = galleryScale(galleryRows[0].count);
         ctx.font = '500 21px "Malgun Gothic", sans-serif';
         ctx.fillStyle = '#485371';
         for (const [index,tick] of scale.ticks.entries()) {
@@ -12015,7 +12075,7 @@
           const y = 1780+index*68;
           ctx.font = '700 25px "Malgun Gothic", sans-serif';
           ctx.fillStyle = '#142347';
-          const count = galleryCountText(row.posts,index,galleryTotal);
+          const count = galleryCountText(row.count,index,galleryTotal);
           const maxLabel = 914-ctx.measureText(count).width;
           const chars = Array.from(row.label);
           while (chars.length && ctx.measureText(chars.join('')+'…').width>maxLabel) chars.pop();
@@ -12027,7 +12087,7 @@
           ctx.fillStyle = '#e2e7f5';
           ctx.fillRect(98,y+20,930,8);
           ctx.fillStyle = index ? '#a4b9f4' : '#2547d8';
-          ctx.fillRect(98,y+20,930*row.posts/scale.end,8);
+          ctx.fillRect(98,y+20,930*row.count/scale.end,8);
         }
       }
 
