@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.2.3
+// @version      2.2.4
 // @description  디시인사이드 전반적인 UI 변경, 단축키, 개념글 알림, 광고 숨김, 디시 리캡, 차단 닉네임 숨김
 // @author       rankingbot
 // @license      MIT
@@ -28,12 +28,22 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.2.3";
+  const SCRIPT_VERSION = "2.2.4";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
+  const ALARM_COLLAPSED_KEY = "dcui:alarm-collapsed";
   const SETTINGS_COLLAPSED_KEY = "dcui:settings-collapsed";
   const GALLERY_COVER_HIDDEN_KEY = "dcui:gallery-cover-hidden";
   const USER_IDENTIFIER_VISIBLE_KEY = "dcui:user-identifier-visible";
+  const GUEST_POST_FILTER_KEY = "dcui:hide-guest-posts";
+  const MOBILE_IP_PREFIXES = ["39.7", "110.70", "118.235", "175.223", "211.36", "211.234", "211.235",
+    "106.101", "106.102", "106.103", "223.32", "223.33", "223.38", "223.39", "223.62", "223.63"];
+  const VPN_IP_PREFIXES = ["146.70", "185.156", "193.148", "212.102", "45.83", "138.199", "104.28"];
+  const AUTHOR_POST_FILTERS = [
+    { id: "dcui-hide-new-account-posts", key: "dcui:hide-new-account-posts", label: "깡계 글 숨기기" },
+    { id: "dcui-hide-guest-posts", key: GUEST_POST_FILTER_KEY, label: "유동 글 전체 숨기기" },
+    { id: "dcui-hide-network-posts", key: GUEST_POST_FILTER_KEY, value: "network", label: "통피·VPN 추정 글 숨기기" },
+  ];
   const CONCEPT_ALARM_ENABLED_KEY = "dcui:concept-alarm-enabled";
   const NATIVE_ALARM_INSTALL_KEY = "dcui:native-alarm-install";
   const FAVORITE_SHORTCUT_CACHE_KEY = "dcui:favorite-shortcuts-cache";
@@ -1405,17 +1415,17 @@
         html.dcui-enabled:has(#css-darkmode) .dcui-article-body :is(.writing_view_box, .write_div) a {
           color: #98c7e4;
         }
-        html.dcui-enabled:has(#css-darkmode) #dcui-shell :is(#alarmList, #alarmConf),
-        html.dcui-enabled:has(#css-darkmode) #dcui-shell :is(#alarmList, #alarmConf) > .pop_content {
+        html.dcui-enabled:has(#css-darkmode) #dcui-sidebar :is(#alarmList, #alarmConf),
+        html.dcui-enabled:has(#css-darkmode) #dcui-sidebar :is(#alarmList, #alarmConf) > .pop_content {
           background: var(--dcui-color-surface);
           border-color: var(--dcui-color-border);
           color: var(--dcui-color-text);
         }
-        html.dcui-enabled:has(#css-darkmode) #dcui-shell :is(#alarmList, #alarmConf) .pop_head {
+        html.dcui-enabled:has(#css-darkmode) #dcui-sidebar :is(#alarmList, #alarmConf) .pop_head {
           background: var(--dcui-color-surface-muted);
           border-color: var(--dcui-color-border);
         }
-        html.dcui-enabled:has(#css-darkmode) #dcui-shell :is(#alarmList, #alarmConf) :is(h3, .notice_txt, .btn_noti_alldel, .btn_noti_setting) {
+        html.dcui-enabled:has(#css-darkmode) #dcui-sidebar :is(#alarmList, #alarmConf) :is(h3, .notice_txt, .btn_noti_alldel, .btn_noti_setting) {
           color: var(--dcui-color-text-soft);
         }
         html.dcui-enabled:has(#css-darkmode) :is(#dcui-sidebar .setting_list, #dcui-settings-modal) input[type="checkbox"] {
@@ -1638,6 +1648,7 @@
     writerObserver: null,
 
     init() {
+      mountAuthorPostFilters();
       this.setFeaturedHidden(this.isFeaturedHidden(), false);
       this.setGalleryCoverHidden(GM_getValue(GALLERY_COVER_HIDDEN_KEY, false) === true, false);
       this.setUserIdentifierVisible(GM_getValue(USER_IDENTIFIER_VISIBLE_KEY, false) === true, false);
@@ -1672,6 +1683,10 @@
           checked: ConceptAlarmController.isEnabled(),
           change: (checked) => ConceptAlarmController.setEnabled(checked),
         },
+        ...AUTHOR_POST_FILTERS.map(filter => ({
+          id: filter.id, label: filter.label, checked: authorPostFilterEnabled(filter),
+          change: (checked) => setAuthorPostFilter(filter, checked),
+        })),
       ];
 
       const fragment = document.createDocumentFragment();
@@ -3264,9 +3279,6 @@
               <a data-role="myInfo">내 정보</a>
               <a data-role="myPosts">내 글</a>
               <a data-role="myComments">내 댓글</a>
-              <div class="dcui-native-alarm-mount" data-role="nativeAlarmMount">
-                <button type="button" data-role="nativeAlarm">내 알림<em aria-hidden="true"></em></button>
-              </div>
               <a data-role="login">로그인</a>
               <div class="dcui-native-dark-mode-mount" data-role="nativeDarkModeMount"></div>
               <div class="dcui-theme-toggle-mount" data-role="themeToggleMount"></div>
@@ -3335,7 +3347,6 @@
         link.hidden = !isLoggedIn;
       }
 
-      this.mountNativeAlarm(shell, loginLink);
       this.mountNativeDarkMode(shell);
       ThemeController.mountScreenToggle(shell.querySelector('[data-role="themeToggleMount"]'));
 
@@ -3378,6 +3389,7 @@
         </section>
       `;
       this.mountGallerySettings(sidebar);
+      this.mountNativeAlarm(sidebar, loginLink);
       const conceptShortcut = sidebar.querySelector('[data-role="sideConcept"]');
       const writeShortcut = sidebar.querySelector('[data-role="sideWrite"]');
       if (context.isRealtimeBest) {
@@ -3560,16 +3572,45 @@
       container.prepend(anchor);
     },
 
-    mountNativeAlarm(shell, loginLink) {
+    mountNativeAlarm(sidebar, loginLink) {
       const nativeLink = DcAdapter.nativeAlarmLink();
       const nativePanel = DcAdapter.nativeAlarmPanel();
       const nativeSettings = document.getElementById("alarmConf");
-      const mount = shell.querySelector('[data-role="nativeAlarmMount"]');
-      const button = shell.querySelector('[data-role="nativeAlarm"]');
-      const indicator = button.querySelector("em");
-
-      if (nativePanel && mount) mount.appendChild(nativePanel);
-      if (nativeSettings && mount) mount.appendChild(nativeSettings);
+      const card = document.createElement("section");
+      card.className = "dcui-side-card dcui-native-alarm";
+      card.innerHTML = `
+        <div class="dcui-side-title">
+          <strong>내 알림<em aria-hidden="true"></em></strong>
+          <button type="button" data-role="nativeAlarm" aria-controls="dcui-alarm-body">보이기</button>
+        </div>
+        <div id="dcui-alarm-body" data-role="nativeAlarmMount" hidden></div>
+      `;
+      sidebar.querySelector(".dcui-hotkeys").after(card);
+      const mount = card.querySelector('[data-role="nativeAlarmMount"]');
+      const button = card.querySelector('[data-role="nativeAlarm"]');
+      const indicator = card.querySelector("em");
+      if (nativePanel) mount.appendChild(nativePanel);
+      else if (loginLink.textContent === "로그인") {
+        const login = loginLink.cloneNode(true);
+        login.removeAttribute("data-role");
+        mount.appendChild(login);
+      } else return card.remove();
+      if (nativeSettings) card.appendChild(nativeSettings);
+      const settings = nativePanel?.querySelector(".btn_noti_setting");
+      if (settings) button.before(settings);
+      const removeAll = nativePanel?.querySelector(".btn_noti_alldel");
+      if (removeAll) {
+        removeAll.textContent = "모두 삭제";
+        const readAll = document.createElement("button");
+        readAll.type = "button";
+        readAll.className = "dcui-alarm-read-all";
+        readAll.textContent = "모두 읽음";
+        removeAll.after(readAll);
+        readAll.addEventListener("click", () => {
+          const page = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+          this.markAlarmsRead(page, nativePanel, nativeLink);
+        });
+      }
 
       const syncUnread = () => {
         indicator.classList.toggle("dcui-has-native-alarm", Boolean(nativeLink?.querySelector(".icon_noti.new")));
@@ -3580,26 +3621,92 @@
         observer.observe(nativeLink, { attributes: true, childList: true, subtree: true });
       }
 
-      button.addEventListener("click", () => {
+      const selectPage = this.mountAlarmPager(nativePanel);
+      const showList = (expanded, userAction) => {
+        if (expanded) selectPage?.(1);
+        mount.hidden = !expanded;
+        button.textContent = expanded ? "숨기기" : "보이기";
+        button.setAttribute("aria-expanded", String(expanded));
         if (nativeSettings) nativeSettings.style.display = "none";
-        if (nativeLink) {
-          const wasVisible = nativePanel && getComputedStyle(nativePanel).display !== "none";
-          nativeLink.click();
-          if (nativePanel) {
-            window.setTimeout(() => {
-              const isVisible = getComputedStyle(nativePanel).display !== "none";
-              if (wasVisible) nativePanel.style.display = "none";
-              else if (!isVisible) nativePanel.style.display = "block";
-            }, 0);
-          }
-          return;
-        }
         if (nativePanel) {
-          nativePanel.style.display = getComputedStyle(nativePanel).display === "none" ? "block" : "none";
-          return;
+          if (expanded && userAction && nativePanel.style.display === "none") nativeLink?.click();
+          nativePanel.style.display = expanded ? "block" : "none";
+          nativePanel.classList.toggle("dcui-alarm-expanded", expanded);
         }
-        loginLink.click();
+        if (userAction) GM_setValue(ALARM_COLLAPSED_KEY, !expanded);
+      };
+      showList(GM_getValue(ALARM_COLLAPSED_KEY, true) === false, false);
+      button.addEventListener("click", () => {
+        showList(mount.hidden, true);
       });
+      nativePanel?.querySelector(".poply_bgblueclose")?.addEventListener("click", () => showList(false, true));
+    },
+
+    markAlarmsRead(page, panel, link) {
+      const rows = [...panel.querySelectorAll(".notice_list > li")];
+      if (!rows.length) return;
+      const clearBadges = () => {
+        for (const row of rows) row.querySelectorAll(".new").forEach(badge => badge.remove());
+        link?.querySelector(".icon_noti.new")?.classList.remove("new");
+        page.alarmClearNew?.();
+      };
+      if (page.alarm_srv?.on) {
+        const keys = rows.map(row => row.dataset.k).filter(Boolean);
+        if (!keys.length || typeof page.alarm_mark_set !== "function") return;
+        page.alarm_mark_set("alarm_read", keys);
+        clearBadges();
+        return;
+      }
+      const storage = page.storage;
+      if (!storage || typeof page.alarm_id !== "string") return;
+      const key = "alarm_list" + page.alarm_id;
+      storage.getItem(key, (_, raw) => {
+        if (!raw || key !== "alarm_list" + page.alarm_id) return;
+        let alarms;
+        try { alarms = JSON.parse(raw); } catch { return; }
+        if (!Array.isArray(alarms)) return;
+        for (const alarm of alarms) {
+          if (alarm && typeof alarm === "object") alarm.time = 0;
+        }
+        storage.setItem(key, JSON.stringify(alarms));
+        clearBadges();
+      });
+    },
+
+    mountAlarmPager(panel) {
+      const list = panel?.querySelector(".notice_list");
+      if (!list) return;
+      const empty = panel.querySelector(".empty_box");
+      if (empty) empty.textContent = "알림이 없습니다.";
+      const pager = document.createElement("nav");
+      pager.className = "dcui-alarm-pager";
+      pager.setAttribute("aria-label", "알림 페이지");
+      pager.innerHTML = `
+        <button type="button"><span aria-hidden="true">‹</span> 이전</button>
+        <span aria-current="page" aria-live="polite"></span>
+        <button type="button">다음 <span aria-hidden="true">›</span></button>
+      `;
+      list.before(pager);
+      const [previous, next] = pager.querySelectorAll("button");
+      const current = pager.querySelector("[aria-current]");
+      const pageSize = 5;
+      let page = 1;
+      const selectPage = requested => {
+        const rows = list.querySelectorAll(":scope > li");
+        const last = Math.max(1, Math.ceil(rows.length / pageSize));
+        page = Math.max(1, Math.min(requested, last));
+        current.textContent = String(page);
+        previous.hidden = page === 1;
+        next.hidden = page === last;
+        rows.forEach((row, index) => {
+          row.classList.toggle("dcui-alarm-offpage", Math.floor(index / pageSize) !== page - 1);
+        });
+      };
+      previous.addEventListener("click", () => selectPage(page - 1));
+      next.addEventListener("click", () => selectPage(page + 1));
+      new MutationObserver(() => selectPage(page)).observe(list, { childList: true });
+      selectPage(1);
+      return selectPage;
     },
 
     mountNativeDarkMode(shell) {
@@ -4005,21 +4112,28 @@
           color: var(--dcui-color-link);
           text-decoration: underline;
         }
-        html.dcui-enabled #dcui-shell .dcui-utility .dcui-native-alarm-mount {
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm:has(+ .dcui-gallery-settings) {
+          margin-bottom: 0;
+          border-bottom: 0;
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm {
           position: relative;
-          align-self: stretch;
-          padding: 0;
+          overflow: visible;
         }
-        html.dcui-enabled #dcui-shell .dcui-native-alarm-mount > [data-role="nativeAlarm"] {
-          height: 27px;
-          border: 0;
-          padding: 0 8px;
-          background: transparent;
-          color: var(--dcui-color-muted);
-          font: inherit;
-          cursor: pointer;
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm:has(#dcui-alarm-body[hidden]) .dcui-side-title {
+          border-bottom: 0;
         }
-        html.dcui-enabled #dcui-shell [data-role="nativeAlarm"] em {
+        html.dcui-enabled #dcui-sidebar .dcui-side-title [data-role="nativeAlarm"] {
+          color: var(--dcui-color-text-strong);
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm .dcui-side-title .btn_noti_setting {
+          margin: 0 9px 0 auto;
+          color: var(--dcui-color-text-strong);
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm .btn_noti_setting::before {
+          content: none;
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm strong em {
           display: none;
           width: 4px;
           height: 4px;
@@ -4027,40 +4141,165 @@
           border-radius: 50%;
           background: #d31900;
         }
-        html.dcui-enabled #dcui-shell [data-role="nativeAlarm"] em.dcui-has-native-alarm {
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm strong em.dcui-has-native-alarm {
           display: inline-block;
         }
-        html.dcui-enabled #dcui-shell .dcui-native-alarm-mount #alarmList,
-        html.dcui-enabled #dcui-shell .dcui-native-alarm-mount #alarmConf {
+        html.dcui-enabled #dcui-sidebar #dcui-alarm-body > a {
+          display: block;
+          padding: 8px 10px;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList.dcui-alarm-expanded { display: block !important; }
+        html.dcui-enabled #dcui-sidebar #alarmList {
+          position: static !important;
+          margin: 0 !important;
+          border: 0;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList,
+        html.dcui-enabled #dcui-sidebar #alarmList :is(.notice_listwrap, .notice_list, .empty_box, .pop_head) {
+          width: 100%;
+          min-width: 0;
+          height: auto;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_listwrap {
+          display: flex;
+          flex-direction: column;
+          padding: 0 8px;
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm:has(#alarmList.dcui-alarm-expanded):not(:has(.notice_list > li)) .btn_noti_setting,
+        html.dcui-enabled #dcui-sidebar #alarmList:not(:has(.notice_list > li)) :is(.dcui-alarm-pager, .notice_list, .pop_head),
+        html.dcui-enabled #dcui-sidebar #alarmList:has(.notice_list > li) .empty_box {
+          display: none !important;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList:not(:has(.notice_list > li)) .empty_box {
+          display: block !important;
+          margin: 0;
+          padding: 5px 0;
+          line-height: 18px;
+          text-align: center;
+          color: var(--dcui-color-muted);
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .dcui-alarm-pager {
+          display: grid;
+          grid-template-columns: 40px 24px 40px;
+          justify-content: end;
+          align-items: center;
+          min-height: 27px;
+          text-align: center;
+          border-bottom: 1px solid var(--dcui-color-border);
+          color: var(--dcui-color-text-strong);
+          font-size: 12px;
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-alarm-pager [aria-current] { grid-column: 2; }
+        html.dcui-enabled #dcui-sidebar .dcui-alarm-pager button {
+          padding: 0;
+          border: 0;
+          background: none;
+          color: var(--dcui-color-muted);
+          font: inherit;
+          cursor: pointer;
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-alarm-pager button:hover { color: var(--dcui-color-link); }
+        html.dcui-enabled #dcui-sidebar #alarmList .dcui-alarm-pager button[hidden],
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_list li.dcui-alarm-offpage {
+          display: none !important;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .pop_head {
+          order: 1;
+          padding: 5px 0;
+          border-top: 1px solid var(--dcui-color-border);
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .pop_head .fr {
+          float: none;
+          display: flex;
+          justify-content: space-between;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .pop_head .fr button {
+          padding: 0;
+          border: 0;
+          background: transparent;
+          color: var(--dcui-color-text);
+          font: 12px/1.5 var(--dcui-font);
+          cursor: pointer;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .pop_head .fr button:hover {
+          text-decoration: underline;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList :is(.pop_head h3, .poply_bgblueclose) {
+          display: none;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_list {
+          max-height: none;
+          padding: 0;
+          overflow: visible;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_list li {
+          position: relative;
+          height: auto;
+          padding: 0;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_txt {
+          display: block;
+          float: none;
+          position: static;
+          width: 100%;
+          height: auto;
+          padding: 6px 18px 6px 0;
+          white-space: normal;
+          word-break: keep-all;
+          overflow-wrap: anywhere;
+          line-height: 1.5;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList li:has(.new) .notice_txt {
+          padding-right: 28px;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_txt .inner {
+          position: static;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_list li :is(.new, button) {
+          position: absolute;
+          top: 50%;
+          right: 0;
+          transform: translateY(-50%);
+          margin: 0;
+          line-height: 0;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_list li .new {
+          right: 17px;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmList .notice_list li :is(.icon_new, .icon_bword_del) {
+          display: block;
+          margin: 0;
+        }
+        html.dcui-enabled #dcui-sidebar #alarmConf {
           position: absolute !important;
           z-index: 10030 !important;
-          top: calc(100% + 4px) !important;
-          right: 0 !important;
+          top: 0 !important;
+          right: calc(100% + 8px) !important;
           left: auto !important;
           width: 420px;
           margin: 0 !important;
           text-align: left;
         }
-        html.dcui-enabled #dcui-shell #alarmConf .notice_setting {
+        html.dcui-enabled #dcui-sidebar #alarmConf .notice_setting {
           width: auto;
           color: var(--dcui-color-text);
           background: var(--dcui-color-surface);
         }
-        html.dcui-enabled #dcui-shell #alarmConf .inner {
+        html.dcui-enabled #dcui-sidebar #alarmConf .inner {
           padding: 12px 14px;
         }
-        html.dcui-enabled #dcui-shell #alarmConf .set_element_box {
+        html.dcui-enabled #dcui-sidebar #alarmConf .set_element_box {
           padding-right: 65px;
           color: inherit;
         }
-        html.dcui-enabled #dcui-shell #alarmConf .inner_txt {
+        html.dcui-enabled #dcui-sidebar #alarmConf .inner_txt {
           font-size: 12px;
           white-space: nowrap;
         }
-        html.dcui-enabled #dcui-shell #alarmConf .setting_onoff {
+        html.dcui-enabled #dcui-sidebar #alarmConf .setting_onoff {
           right: 0;
         }
-        html.dcui-enabled #dcui-shell #alarmConf .btn_box {
+        html.dcui-enabled #dcui-sidebar #alarmConf .btn_box {
           padding-bottom: 14px;
         }
         html.dcui-enabled #dcui-shell .dcui-utility nav > *:hover {
@@ -4805,7 +5044,6 @@
       const reposition = () => {
         if (!overlay.hidden && settingsModalState) {
           this.positionPanel();
-          this.fitControlText(settingsModalState.primary);
         }
       };
       window.addEventListener("resize", reposition, { passive: true });
@@ -4901,6 +5139,7 @@
       if (label.includes("자동 짤방")) return "#autozzal_setting_pop";
       if (label.includes("머리말") || label.includes("꼬리말")) return "#headTail_lay";
       if (label.includes("스포일러")) return "#spoiler_set_lyr";
+      if (label.includes("동영상 설정")) return "#movie_set_lyr";
       if (label.includes("신뢰할 수 있는 사이트")) {
         return "#trusted_site_config, #trusted_site_set_lyr, #trusted_site_lyr, #trusted_site_pop, .trusted_site_wrap";
       }
@@ -5060,46 +5299,6 @@
         if (!this.isVisible(node)) continue;
         node.classList.add("dcui-native-settings-nested");
       }
-      this.fitControlText(primary);
-      window.requestAnimationFrame(() => this.fitControlText(primary));
-    },
-
-    fitControlText(scope) {
-      if (!scope?.isConnected) return;
-      const selector = [
-        ".tab_menubox > button",
-        ".block_tab > button",
-        ".btn_tabbox > button",
-        ".btn_txtbox > button",
-        ".btn_box > button",
-        ".select_area",
-        ".intbox > button",
-        ".set_cont > .btn_enroll",
-        ".radiobox > label",
-        ".cont_tit",
-      ].join(",");
-      scope.querySelectorAll(selector).forEach((node) => {
-        if (!this.isVisible(node) || node.closest(".memo_list")) return;
-        const computed = getComputedStyle(node);
-        const computedSize = Number.parseFloat(computed.fontSize);
-        const measuredBase = node.dataset.dcuiFitBaseFont
-          ? Number.parseFloat(node.dataset.dcuiFitBaseFont)
-          : Math.min(computedSize, 9);
-        if (!Number.isFinite(measuredBase) || measuredBase <= 0) return;
-        if (!node.dataset.dcuiFitBaseFont) node.dataset.dcuiFitBaseFont = String(measuredBase);
-        const minimum = Math.min(measuredBase, 7.5);
-        let size = measuredBase;
-        node.style.setProperty("white-space", "nowrap", "important");
-        node.style.setProperty("font-size", `${size}px`, "important");
-        while (size > minimum && node.scrollWidth > node.clientWidth + 1) {
-          size = Math.max(minimum, size - 0.25);
-          node.style.setProperty("font-size", `${size}px`, "important");
-        }
-        if (node.scrollWidth > node.clientWidth + 1 && !node.title) {
-          const label = cleanText(node.textContent);
-          if (label) node.title = label;
-        }
-      });
     },
 
     close(options = {}) {
@@ -5161,6 +5360,7 @@
       style.id = "dcui-settings-modal-style";
       style.textContent = `
         #dcui-settings-modal {
+          --dcui-settings-text: 12px;
           position: fixed;
           z-index: 12000;
           inset: 0;
@@ -5190,7 +5390,7 @@
           box-shadow: 0 3px 12px rgba(28, 32, 52, 0.18);
           overflow: hidden;
           pointer-events: auto;
-          font: 8px/1.25 var(--dcui-font);
+          font: var(--dcui-settings-text)/1.25 var(--dcui-font);
         }
         #dcui-settings-modal .dcui-settings-modal-dialog > header {
           display: flex;
@@ -5200,7 +5400,7 @@
           border-bottom: 1px solid var(--dcui-color-border-strong);
           background: var(--dcui-color-surface-muted);
           color: var(--dcui-color-nav);
-          font-size: 10px;
+          font-size: 13px;
         }
         #dcui-settings-modal .dcui-settings-modal-close {
           width: 20px;
@@ -5234,14 +5434,14 @@
           border: 1px solid var(--dcui-color-border-soft);
           background: var(--dcui-color-surface-notice);
           color: var(--dcui-color-muted);
-          font-size: 9px;
+          font-size: var(--dcui-settings-text);
           text-align: center;
         }
         #dcui-settings-modal .dcui-settings-loading small {
           display: block;
           margin-top: 4px;
           color: var(--dcui-color-faint);
-          font-size: 8px;
+          font-size: var(--dcui-settings-text);
         }
         #dcui-settings-modal .dcui-native-settings-layer,
         #dcui-settings-modal .dcui-native-settings-layer > .pop_content {
@@ -5263,7 +5463,7 @@
           border: 1px solid var(--dcui-color-border-strong) !important;
           background: var(--dcui-color-surface) !important;
           color: var(--dcui-color-text-soft);
-          font: 8px/1.25 var(--dcui-font) !important;
+          font: var(--dcui-settings-text)/1.25 var(--dcui-font) !important;
         }
         #dcui-settings-modal .dcui-native-settings-layer > .pop_content > .pop_head:first-child,
         #dcui-settings-modal .dcui-native-settings-layer > .poply_whiteclose,
@@ -5292,20 +5492,20 @@
         #dcui-settings-modal .dcui-native-settings-layer textarea,
         #dcui-settings-modal .dcui-native-settings-layer select {
           font-family: var(--dcui-font) !important;
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
         }
         #dcui-settings-modal .dcui-native-settings-layer p,
         #dcui-settings-modal .dcui-native-settings-layer h4,
         #dcui-settings-modal .dcui-native-settings-layer label,
         #dcui-settings-modal .dcui-native-settings-layer li,
         #dcui-settings-modal .dcui-native-settings-layer a {
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 1.25 !important;
           word-break: keep-all;
           overflow-wrap: break-word;
         }
         #dcui-settings-modal .dcui-native-settings-layer .cont_tit {
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 1.25 !important;
           white-space: nowrap;
         }
@@ -5349,7 +5549,7 @@
           width: auto !important;
           height: 23px !important;
           min-height: 23px !important;
-          flex: 1 1 0;
+          flex: 1 1 auto;
           align-items: center;
           justify-content: center;
           margin: 0 !important;
@@ -5358,7 +5558,7 @@
           padding: 0 5px !important;
           background: var(--dcui-color-surface-muted) !important;
           color: var(--dcui-color-text-soft) !important;
-          font: 8px/21px var(--dcui-font) !important;
+          font: var(--dcui-settings-text)/21px var(--dcui-font) !important;
           cursor: pointer;
         }
         #dcui-settings-modal .dcui-native-settings-layer .tab_menubox button:last-child {
@@ -5460,7 +5660,7 @@
         #dcui-settings-modal #user_memo_table .cont_tit {
           min-width: 0;
           margin: 0 !important;
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
         }
         #dcui-settings-modal #user_memo_cont .textarea_box,
         #dcui-settings-modal #user_memo_cont textarea {
@@ -5474,7 +5674,7 @@
         }
         #dcui-settings-modal #user_memo_cont .info_txt {
           margin-top: 5px !important;
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
           word-break: keep-all;
         }
         #dcui-settings-modal #user_memo_cont .info_txt p {
@@ -5550,7 +5750,7 @@
           display: inline !important;
           margin: 0 !important;
           padding: 0 !important;
-          font: 8px/18px var(--dcui-font) !important;
+          font: var(--dcui-settings-text)/18px var(--dcui-font) !important;
           white-space: nowrap !important;
         }
         #dcui-settings-modal #user_memo_search {
@@ -5706,7 +5906,7 @@
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
         }
         #dcui-settings-modal #trusted_site_table .site_list .del {
           display: inline-flex !important;
@@ -5725,7 +5925,7 @@
           background: transparent;
           background-image: none !important;
           color: var(--dcui-color-muted);
-          font: 8px/1.3 var(--dcui-font);
+          font: var(--dcui-settings-text)/1.3 var(--dcui-font);
           text-indent: 0 !important;
           white-space: nowrap !important;
           word-break: keep-all !important;
@@ -5783,7 +5983,7 @@
         #dcui-settings-modal #user_block label,
         #dcui-settings-modal #user_block p,
         #dcui-settings-modal #user_block h4 {
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 1.25 !important;
         }
         #dcui-settings-modal #user_block .pop_content.block_setting_wrap {
@@ -5921,13 +6121,13 @@
           gap: 2px;
           margin: 0 !important;
           padding: 0 !important;
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 16px !important;
         }
         #dcui-settings-modal #user_block .block_list.gall li > span {
           min-width: 0;
           height: 16px !important;
-          font: 8px/16px var(--dcui-font) !important;
+          font: var(--dcui-settings-text)/16px var(--dcui-font) !important;
         }
         #dcui-settings-modal #user_block .block_list.gall .icon_mini,
         #dcui-settings-modal #user_block .block_list.gall .icon_person {
@@ -5946,7 +6146,7 @@
         }
         #dcui-settings-modal #user_block .part_schbox {
           display: grid !important;
-          grid-template-columns: 62px minmax(0, 1fr);
+          grid-template-columns: max-content minmax(0, 1fr);
           grid-template-areas:
             "gallery-title gallery-types"
             "gallery-search gallery-search"
@@ -6050,7 +6250,7 @@
           min-height: 18px !important;
           margin: 0 !important;
           padding: 0 !important;
-          font: 8px/18px var(--dcui-font) !important;
+          font: var(--dcui-settings-text)/18px var(--dcui-font) !important;
         }
         #dcui-settings-modal #user_block .part_schbox .empty_sch_gall {
           grid-area: gallery-empty;
@@ -6129,7 +6329,7 @@
         #dcui-settings-modal #headTail_lay h4,
         #dcui-settings-modal #headTail_lay p,
         #dcui-settings-modal #headTail_lay .tit {
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 1.25 !important;
         }
         #dcui-settings-modal #spoiler_set_lyr .spoiler_setting_wrap,
@@ -6150,12 +6350,12 @@
           margin: 0 !important;
         }
         #dcui-settings-modal #spoiler_set_lyr .set_cont .tit {
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 1.25 !important;
         }
         #dcui-settings-modal #spoiler_set_lyr .set_cont .txt,
         #dcui-settings-modal #spoiler_set_lyr .pop_info {
-          font-size: 8px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 1.25 !important;
         }
         #dcui-settings-modal #user_block .pop_info p {
@@ -6163,7 +6363,7 @@
         }
         #dcui-settings-modal #user_block .set_cont.add_text {
           display: grid !important;
-          grid-template-columns: minmax(66px, 78px) minmax(0, 1fr) auto;
+          grid-template-columns: max-content minmax(0, 1fr) auto;
           align-items: center;
           gap: 4px;
         }
@@ -6213,7 +6413,7 @@
           margin: 0 !important;
           padding: 0 !important;
           color: var(--dcui-color-text-soft) !important;
-          font: 700 9px/23px var(--dcui-font) !important;
+          font: 700 var(--dcui-settings-text)/23px var(--dcui-font) !important;
           white-space: nowrap !important;
         }
         #dcui-settings-modal .dcui-native-settings-auxiliary > :is(.poply_whiteclose, .poply_bgblueclose, .poply_greyclose, .poply_bgclose, .poply_close, .btn_close),
@@ -6274,24 +6474,22 @@
           content: "";
           transform: rotate(45deg);
         }
-        /* The native settings were compressed aggressively to fit the side panel.
-           Keep the compact layout, but restore one readable size step throughout. */
         #dcui-settings-modal .dcui-settings-modal-dialog {
           grid-template-rows: 30px minmax(0, 1fr);
-          font-size: 9px;
+          font-size: var(--dcui-settings-text);
           line-height: 1.3;
         }
         #dcui-settings-modal .dcui-settings-modal-dialog > header {
           padding-right: 7px;
           padding-left: 9px;
-          font-size: 11px;
+          font-size: 13px;
         }
         #dcui-settings-modal .dcui-settings-modal-host {
           padding: 5px;
         }
         #dcui-settings-modal .dcui-native-settings-layer > .pop_content,
         #dcui-settings-modal .dcui-native-settings-layer.pop_content {
-          font-size: 9px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 1.3 !important;
         }
         #dcui-settings-modal .dcui-native-settings-layer :is(button, input, textarea, select),
@@ -6299,7 +6497,7 @@
         #dcui-settings-modal #user_block :is(button, input, label, p, h4),
         #dcui-settings-modal #headTail_lay :is(label, h4, p, .tit),
         #dcui-settings-modal #spoiler_set_lyr :is(.set_cont .tit, .set_cont .txt, .pop_info) {
-          font-size: 9px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 1.3 !important;
         }
         #dcui-settings-modal .dcui-native-settings-layer input[type="text"],
@@ -6321,7 +6519,7 @@
         }
         #dcui-settings-modal .dcui-native-settings-layer .tab_menubox button,
         #dcui-settings-modal #user_block .block_tab button {
-          font-size: 9px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 23px !important;
         }
         #dcui-settings-modal .dcui-native-settings-layer .btn_box > button,
@@ -6337,7 +6535,7 @@
           height: 20px !important;
         }
         #dcui-settings-modal #user_memo_table .memo_list :is(label, .nik, .mone) {
-          font-size: 9px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 20px !important;
         }
         #dcui-settings-modal #user_memo_search {
@@ -6346,16 +6544,16 @@
         }
         #dcui-settings-modal #user_memo_search .array_latest,
         #dcui-settings-modal #user_memo_search .array_latest > .select_area {
-          flex-basis: 66px;
-          width: 66px !important;
-          min-width: 66px !important;
-          max-width: 66px !important;
+          flex-basis: 86px;
+          width: 86px !important;
+          min-width: 86px !important;
+          max-width: 86px !important;
         }
         #dcui-settings-modal #trusted_site_table .site_list li {
           min-height: 25px;
         }
         #dcui-settings-modal #trusted_site_table .site_list :is(p, .del) {
-          font-size: 9px !important;
+          font-size: var(--dcui-settings-text) !important;
         }
         #dcui-settings-modal #user_block .set_cont.add_text {
           min-height: 39px !important;
@@ -6371,12 +6569,12 @@
         #dcui-settings-modal #user_block .block_list.gall li > span {
           min-height: 18px !important;
           height: 18px !important;
-          font-size: 9px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 18px !important;
         }
         #dcui-settings-modal #user_block .part_schbox .block_sch_gall li {
           min-height: 20px !important;
-          font-size: 9px !important;
+          font-size: var(--dcui-settings-text) !important;
           line-height: 20px !important;
         }
         #dcui-settings-modal .dcui-native-settings-layer.dcui-native-settings-auxiliary > .pop_content > .pop_head:first-child,
@@ -6386,7 +6584,7 @@
         }
         #dcui-settings-modal .dcui-native-settings-layer.dcui-native-settings-auxiliary > .pop_content > .pop_head:first-child :is(h3, strong),
         #dcui-settings-modal .dcui-native-settings-layer .dcui-native-settings-nested > .pop_content > .pop_head:first-child :is(h3, strong) {
-          font-size: 10px !important;
+          font-size: 13px !important;
           line-height: 25px !important;
         }
         html.dcui-enabled #dcui-sidebar .setting_list li.dcui-settings-trigger-active > button {
@@ -9669,6 +9867,10 @@
           flex: none;
           white-space: nowrap;
         }
+        html.dcui-enabled .dcui-article .dcui-article-header .title_headtext:not(:empty):has(+ .title_subject)::after {
+          content: " ";
+          white-space: pre;
+        }
         html.dcui-enabled .dcui-article .dcui-article-header .title_subject {
           min-width: 0;
           overflow: hidden;
@@ -11010,6 +11212,42 @@
       });
     },
   });
+
+  function authorPostFilterEnabled({ key, value = true }) {
+    return GM_getValue(key, false) === value;
+  }
+
+  function setAuthorPostFilter({ key, value = true }, checked) {
+    const selected = checked ? value : false;
+    GM_setValue(key, selected);
+    for (const filter of AUTHOR_POST_FILTERS) {
+      if (filter.key !== key) continue;
+      const enabled = selected === (filter.value ?? true);
+      document.documentElement.classList.toggle(filter.id, enabled);
+      const input = document.getElementById(filter.id);
+      if (input) input.checked = enabled;
+    }
+  }
+
+  function mountAuthorPostFilters() {
+    for (const filter of AUTHOR_POST_FILTERS) {
+      document.documentElement.classList.toggle(filter.id, authorPostFilterEnabled(filter));
+    }
+    if (document.getElementById('dcui-author-post-filter-style')) return;
+    const style = document.createElement('style');
+    style.id = 'dcui-author-post-filter-style';
+    const networkIPs = attribute => [...MOBILE_IP_PREFIXES, ...VPN_IP_PREFIXES]
+      .map(ip => `[${attribute}="${ip}"]`).join(',');
+    style.textContent = `
+      html.dcui-enabled.dcui-hide-new-account-posts table.gall_list tr.ub-content:has(> .ub-writer .writer_nikcon img:is(
+        [src$="/newnik.gif"], [src$="/fix_newnik.gif"], [src*="/newnik.gif?"], [src*="/fix_newnik.gif?"])),
+      html.dcui-enabled.dcui-hide-network-posts table.gall_list tr.ub-content:has(> .ub-writer:not([data-uid]:not([data-uid=""])):is(${networkIPs('data-ip')})),
+      html.dcui-enabled.dcui-hide-guest-posts table.gall_list tr.ub-content:has(> .ub-writer[data-ip]:not([data-ip=""]):not([data-uid]:not([data-uid=""]))) {
+        display: none !important;
+      }
+    `;
+    document.head.append(style);
+  }
 
   function mountGallogRecap() {
     const match = location.pathname.match(/^\/([a-zA-Z0-9_-]+)\/?$/);
