@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.2.4
+// @version      2.2.5
 // @description  디시인사이드 전반적인 UI 변경, 단축키, 개념글 알림, 광고 숨김, 디시 리캡, 차단 닉네임 숨김
 // @author       rankingbot
 // @license      MIT
@@ -14,6 +14,9 @@
 // @match        https://gallog.dcinside.com/*
 // @resource     dcui-fontawesome https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.6.0/fonts/fontawesome-webfont.woff2#sha256=c1732796c9dfafddff16db9660e67a879d723f376b0160cccad730c6c414eed3
 // @run-at       document-start
+// @grant        GM_openInTab
+// @grant        GM_addValueChangeListener
+// @grant        window.close
 // @grant        GM_getValue
 // @grant        GM_listValues
 // @grant        GM_deleteValue
@@ -28,7 +31,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.2.4";
+  const SCRIPT_VERSION = "2.2.5";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const ALARM_COLLAPSED_KEY = "dcui:alarm-collapsed";
@@ -45,6 +48,320 @@
     { id: "dcui-hide-network-posts", key: GUEST_POST_FILTER_KEY, value: "network", label: "통피·VPN 추정 글 숨기기" },
   ];
   const CONCEPT_ALARM_ENABLED_KEY = "dcui:concept-alarm-enabled";
+  const FEATURED_KEY = "dcui:featured-hidden";
+  const SETTINGS_PREFIX = "dcui:gallery-settings:";
+  const SETTING_DEFAULTS = {
+    [FEATURED_KEY]: false, [GALLERY_COVER_HIDDEN_KEY]: false, [USER_IDENTIFIER_VISIBLE_KEY]: false,
+    [CONCEPT_ALARM_ENABLED_KEY]: true, [GUEST_POST_FILTER_KEY]: false, [AUTHOR_POST_FILTERS[0].key]: false,
+  };
+  const settingsGallery = new URLSearchParams(location.search).get("id");
+  const settingsKey = SETTINGS_PREFIX + settingsGallery;
+
+  function globalSetting(key) {
+    const value = GM_getValue(key);
+    if (value !== undefined) return value;
+    return key === FEATURED_KEY
+      ? GM_getValue("dcui:featured-realtime-collapsed", false) === true &&
+        GM_getValue("dcui:featured-concept-collapsed", false) === true
+      : SETTING_DEFAULTS[key];
+  }
+
+  function effectiveSetting(key) {
+    return GM_getValue(settingsKey, {})[key] ?? globalSetting(key);
+  }
+
+  function mountScopedControls(container, controls) {
+    const bar = document.createElement('div');
+    bar.className = 'dcui-setting-scope';
+    bar.innerHTML = '<button type="button">전체 설정</button><button type="button">현재 갤</button>';
+    const [all, here] = bar.children;
+    const style = document.createElement('style');
+    style.textContent = `
+      #dcui-sidebar .dcui-setting-scope { display:flex; border-bottom:1px solid var(--dcui-color-border); }
+      #dcui-sidebar .dcui-setting-scope button { flex:1; background:transparent; border:0; font:inherit; font-size:12px; min-height:29px; color:var(--dcui-color-muted); cursor:pointer; }
+      #dcui-sidebar .dcui-setting-scope button[aria-pressed=true] { font-weight:bold; color:var(--dcui-color-link); box-shadow:inset 0 -2px var(--dcui-color-link); }
+      #dcui-sidebar .dcui-scope-row { display:flex; align-items:center; }
+      #dcui-sidebar .dcui-scope-row > :first-child { flex:1; min-width:0; }
+      html.dcui-enabled #dcui-sidebar .setting_list li.dcui-custom-setting > button.dcui-inherit,
+      #dcui-sidebar button.dcui-inherit { width:25px; padding:0; justify-content:center; color:var(--dcui-color-link); font-size:15px; border:0; background:none; cursor:pointer; }
+      #dcui-sidebar .dcui-inherit::before { content:'↶'; }
+      html.dcui-enabled #dcui-sidebar button.dcui-inherit[hidden] { display:none!important; }
+    `;
+    document.head.append(style);
+    container.before(bar);
+    const initial = GM_getValue(settingsKey, {});
+    let local = controls.some(c => Object.hasOwn(initial, c.key));
+    function render() {
+      const overrides = GM_getValue(settingsKey, {});
+      all.setAttribute('aria-pressed', String(!local));
+      here.setAttribute('aria-pressed', String(local));
+      const keys = new Set();
+      for (const c of controls) {
+        const own = Object.hasOwn(overrides, c.key);
+        if (own) keys.add(c.key);
+        c.input.checked = (local && own ? overrides[c.key] : globalSetting(c.key)) === (c.value ?? true);
+        c.reset.hidden = !(local && own && (c.key !== GUEST_POST_FILTER_KEY || c.input.checked || (!overrides[c.key] && !c.value)));
+      }
+      here.textContent = keys.size ? '현재 갤 (' + keys.size + ')' : '현재 갤';
+    }
+    function save(c, reset) {
+      const previous = effectiveSetting(c.key);
+      const value = c.input.checked ? (c.value ?? true) : false;
+      if (local) {
+        const entries = GM_getValue(settingsKey, {});
+        if (reset || value === globalSetting(c.key)) delete entries[c.key];
+        else entries[c.key] = value;
+        if (Object.keys(entries).length) GM_setValue(settingsKey, entries);
+        else GM_deleteValue(settingsKey);
+      } else GM_setValue(c.key, value);
+      const next = effectiveSetting(c.key);
+      if (next !== previous) c.apply(next);
+      render();
+    }
+    for (const c of controls) {
+      c.input.addEventListener('change', () => save(c, false));
+      c.reset = document.createElement('button');
+      c.reset.type = 'button';
+      c.reset.className = 'dcui-inherit';
+
+      c.reset.title = c.label + ' 전체 설정 따르기';
+      c.reset.setAttribute('aria-label', c.reset.title);
+      c.reset.onclick = () => save(c, true);
+      c.row.classList.add('dcui-scope-row');
+      c.row.append(c.reset);
+    }
+    all.onclick = () => { local = false; render(); };
+    here.onclick = () => { local = true; render(); };
+    render();
+    return render;
+  }
+
+  const PINNED_SETTINGS_KEY = "dcui:pinned-settings";
+  function mountSettingsPins(card, list) {
+    const toggle = card.querySelector('.dcui-gallery-settings-toggle');
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'dcui-settings-edit';
+    edit.textContent = '편집';
+    toggle.before(edit);
+    const rows = [...list.children].map(row => {
+      const label = row.querySelector('label,button')?.textContent.replace(/NEW/gi,'').trim();
+      const id = row.querySelector('input,button')?.id || row.id ||
+        (label?.includes('머리말') ? 'head-tail' : label?.includes('차단 설정') ? 'user-block' :
+          label?.includes('동영상 설정') ? 'video-settings' : '');
+      return {row, label, id};
+    });
+    const editor = document.createElement('div');
+    editor.className = 'dcui-pin-editor';
+    editor.hidden = true;
+    list.before(editor);
+    const scope = card.querySelector('.dcui-setting-scope');
+    let pins = GM_getValue(PINNED_SETTINGS_KEY, []);
+    let draft;
+    function order() {
+      const pinned = pins.map(id => rows.find(r=>r.id === id)).filter(Boolean);
+      const ordered = [...pinned, ...rows.filter(r=>!pinned.includes(r))];
+      ordered.forEach(({row},i)=>{
+        row.classList.toggle('dcui-pin-end', i === pinned.length-1);
+        if (list.children[i] !== row) list.insertBefore(row,list.children[i]);
+      });
+    }
+    function end() {
+      editor.hidden = true;
+      editor.replaceChildren();
+      list.hidden = scope.hidden = false;
+      edit.textContent = '편집';
+      toggle.textContent = '숨기기';
+      edit.focus();
+    }
+    function paint() {
+      for (const button of editor.querySelectorAll('[data-pin]')) {
+        const on = draft.includes(button.dataset.pin);
+        button.setAttribute('aria-pressed',String(on));
+        button.lastChild.textContent = on ? '★' : '☆';
+      }
+    }
+    edit.onclick = () => {
+      if (!editor.hidden) {
+        pins = draft;
+        GM_setValue(PINNED_SETTINGS_KEY,pins);
+        order();
+        end();
+        return;
+      }
+      SettingsModalView.close();
+      draft = [...pins];
+      editor.hidden = false;
+      list.hidden = scope.hidden = true;
+      edit.textContent = '완료';
+      toggle.textContent = '취소';
+      for (const {id,label,row} of rows) {
+        if (!id || !label || row.hidden || row.style.display==='none') continue;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.pin = id;
+        const icon = document.createElement('span');
+        icon.setAttribute('aria-hidden','true');
+        b.append(label,icon);
+        b.onclick = () => {
+          draft = draft.includes(id) ? draft.filter(k=>k!==id) : [...draft,id];
+          paint();
+        };
+        editor.append(b);
+      }
+      const clear = document.createElement('button');
+      clear.type = 'button';
+      clear.textContent = '고정 모두 해제';
+      clear.onclick = () => { draft=[]; paint(); };
+      editor.append(clear);
+      paint();
+    };
+    toggle.addEventListener('click', event=>{
+      if (editor.hidden) return;
+      event.stopImmediatePropagation();
+      end();
+    },true);
+    if (pins.length) order();
+    return () => { pins = GM_getValue(PINNED_SETTINGS_KEY, []); order(); };
+  }
+
+  function settingsSnapshot() {
+    const globals = Object.fromEntries(Object.keys(SETTING_DEFAULTS).map(k => [k,globalSetting(k)]));
+    const galleries = Object.fromEntries(GM_listValues().filter(k => k.startsWith(SETTINGS_PREFIX))
+      .map(k => [k.slice(SETTINGS_PREFIX.length),GM_getValue(k,{})]));
+    return {format:'dcui-settings', version:1, globals, galleries, pins:GM_getValue(PINNED_SETTINGS_KEY,[])};
+  }
+
+  function validateSettings(data) {
+    const record = obj => obj && typeof obj === 'object' && !Array.isArray(obj);
+    const valid = obj => record(obj) && Object.entries(obj).every(([k,v]) =>
+      Object.hasOwn(SETTING_DEFAULTS,k) && (typeof v === 'boolean' || (k === GUEST_POST_FILTER_KEY && v === 'network')));
+    if (!record(data) || data.format !== 'dcui-settings' || data.version !== 1 ||
+        !valid(data.globals) || Object.keys(data.globals).length !== Object.keys(SETTING_DEFAULTS).length ||
+        !record(data.galleries) || !Object.entries(data.galleries).every(([id,values]) =>
+          /^[a-zA-Z0-9_-]{1,100}$/.test(id) && valid(values)) ||
+        !Array.isArray(data.pins) || data.pins.length > 100 || new Set(data.pins).size !== data.pins.length ||
+        !data.pins.every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id))) {
+      throw new Error('지원하지 않는 설정 파일입니다.');
+    }
+    return data;
+  }
+
+  function mountSettingsManager(card, controls, refresh, refreshPins) {
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'dcui-manage-settings';
+    open.textContent = '설정 관리';
+    card.querySelector('.dcui-gallery-settings-body').append(open);
+    open.onclick = () => {
+      SettingsModalView.close();
+      const dialog = document.createElement('dialog');
+      dialog.className = 'dcui-settings-manager';
+      dialog.setAttribute('aria-label','DC UI 설정 관리');
+      dialog.innerHTML = `<header><strong>DC UI 설정 관리</strong><button data-close>닫기</button></header>
+        <p>백업에는 전체 설정, 갤러리별 설정과 갤러리 ID, 상단 고정 순서가 들어갑니다.</p>
+        <div class="dcui-manage-actions"><button data-export>백업 저장</button><button data-import>불러오기</button><button data-reset>선택 초기화</button></div>
+        <input hidden type="file" accept=".json,application/json">
+        <div data-changes></div><p role="status"></p><button hidden data-apply></button>`;
+      card.append(dialog);
+      const get = selector => dialog.querySelector(selector);
+      const status = get('[role=status]');
+      const changes = get('[data-changes]');
+      const apply = get('[data-apply]');
+      const file = get('input');
+      get('[data-close]').onclick = () => dialog.close();
+      dialog.onclose = () => dialog.remove();
+      get('[data-export]').onclick = () => {
+        const a = document.createElement('a');
+        const blob = new Blob([JSON.stringify(settingsSnapshot(),null,2)],{type:'application/json'});
+        a.href = URL.createObjectURL(blob);
+        a.download = 'dcui-settings-' + new Date().toISOString().slice(0,10) + '.json';
+        a.hidden = true;
+        dialog.append(a);
+        a.click();
+        a.remove();
+        setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      };
+      function clear() {
+        changes.replaceChildren();
+        status.textContent = '';
+        apply.hidden = true;
+        apply.onclick = null;
+      }
+      function preview(imported) {
+        clear();
+        const current = settingsSnapshot();
+        const updates = [];
+        const describe = (key,value) => key === GUEST_POST_FILTER_KEY
+          ? (value === 'network' ? '통피·VPN' : value ? '전체 숨김' : '모두 표시')
+          : value ? '켜짐' : '꺼짐';
+        function add(key, label, oldValue, value) {
+          if (JSON.stringify(oldValue) === JSON.stringify(value)) return;
+          const row = document.createElement('label');
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.checked = !!imported;
+          input.onchange = count;
+          row.append(input, label);
+          changes.append(row);
+          updates.push({input,key,value});
+        }
+        const target = imported?.globals ?? SETTING_DEFAULTS;
+        for (const [key,value] of Object.entries(target)) {
+          const name = key === GUEST_POST_FILTER_KEY ? '유동 글' : controls.find(c=>c.key===key).label;
+          const old = current.globals[key];
+          add(key,name+' · '+describe(key,old)+' → '+describe(key,value),old,value);
+        }
+        const nextPins = imported?.pins ?? [];
+        add(PINNED_SETTINGS_KEY,'상단 고정 · '+current.pins.length+'개 → '+nextPins.length+'개',current.pins,nextPins);
+        const galleries = imported?.galleries ?? Object.fromEntries(Object.keys(current.galleries).map(id=>[id,{}]));
+        for (const [id,values] of Object.entries(galleries)) {
+          const old = Object.hasOwn(current.galleries,id) ? current.galleries[id] : {};
+          add(SETTINGS_PREFIX+id,'갤러리 '+id+' · '+Object.keys(old).length+'개 → '+Object.keys(values).length+'개',old,values);
+        }
+        function count() {
+          const n = updates.filter(u=>u.input.checked).length;
+          status.textContent = updates.length ? n+'개 선택' : '변경할 설정이 없습니다.';
+          apply.disabled = !n;
+        }
+        count();
+        apply.hidden = !updates.length;
+        apply.textContent = imported ? '선택한 설정 불러오기' : '선택한 설정 초기화';
+        apply.onclick = () => {
+          const before = new Map(controls.map(c=>[c.key,effectiveSetting(c.key)]));
+          const selected = updates.filter(u=>u.input.checked);
+          for (const {key,value} of selected) {
+            if (key.startsWith(SETTINGS_PREFIX) && !Object.keys(value).length) GM_deleteValue(key);
+            else GM_setValue(key,value);
+          }
+          for (const [key,old] of before) {
+            const value = effectiveSetting(key);
+            if (old !== value) controls.find(c=>c.key===key).apply(value);
+          }
+          refresh();
+          refreshPins();
+          clear();
+          status.textContent = selected.length+'개 변경했습니다.';
+        };
+      }
+      get('[data-reset]').onclick = () => preview(null);
+      get('[data-import]').onclick = () => { clear(); file.value=''; file.click(); };
+      file.onchange = async () => {
+        clear();
+        const source = file.files[0];
+        if (!source) return;
+        try {
+          if (source.size > 2_000_000) throw new Error();
+          preview(validateSettings(JSON.parse(await source.text())));
+        } catch {
+          clear();
+          status.textContent = 'DC UI 설정 백업 파일을 확인해 주세요.';
+        }
+      };
+      dialog.showModal();
+    };
+  }
+
   const NATIVE_ALARM_INSTALL_KEY = "dcui:native-alarm-install";
   const FAVORITE_SHORTCUT_CACHE_KEY = "dcui:favorite-shortcuts-cache";
   const FAVORITE_SHORTCUT_CACHE_READY_KEY = "dcui:favorite-shortcuts-cache-ready";
@@ -1649,91 +1966,50 @@
 
     init() {
       mountAuthorPostFilters();
-      this.setFeaturedHidden(this.isFeaturedHidden(), false);
-      this.setGalleryCoverHidden(GM_getValue(GALLERY_COVER_HIDDEN_KEY, false) === true, false);
-      this.setUserIdentifierVisible(GM_getValue(USER_IDENTIFIER_VISIBLE_KEY, false) === true, false);
+      this.setFeaturedHidden(effectiveSetting(FEATURED_KEY));
+      this.setGalleryCoverHidden(effectiveSetting(GALLERY_COVER_HIDDEN_KEY));
+      this.setUserIdentifierVisible(effectiveSetting(USER_IDENTIFIER_VISIBLE_KEY));
     },
 
     mount(settingList) {
       const list = settingList?.querySelector(".inner > ul, ul");
       if (!list || list.querySelector(".dcui-custom-setting")) return;
-
       const controls = [
-        {
-          id: "dcui-hide-featured",
-          label: "실베·최신 개념글 숨김",
-          checked: this.isFeaturedHidden(),
-          change: (checked) => this.setFeaturedHidden(checked),
-        },
-        {
-          id: "dcui-hide-gallery-cover",
-          label: "대문 이미지 숨김",
-          checked: GM_getValue(GALLERY_COVER_HIDDEN_KEY, false) === true,
-          change: (checked) => this.setGalleryCoverHidden(checked),
-        },
-        {
-          id: "dcui-show-user-identifier",
-          label: "이용자 식별 코드 표시",
-          checked: GM_getValue(USER_IDENTIFIER_VISIBLE_KEY, false) === true,
-          change: (checked) => this.setUserIdentifierVisible(checked),
-        },
-        {
-          id: "dcui-enable-concept-alarm",
-          label: "개념글 알림",
-          checked: ConceptAlarmController.isEnabled(),
-          change: (checked) => ConceptAlarmController.setEnabled(checked),
-        },
-        ...AUTHOR_POST_FILTERS.map(filter => ({
-          id: filter.id, label: filter.label, checked: authorPostFilterEnabled(filter),
-          change: (checked) => setAuthorPostFilter(filter, checked),
-        })),
+        { id:"dcui-hide-featured", label:"실베·최신 개념글 숨김", key:FEATURED_KEY, apply:v=>this.setFeaturedHidden(v) },
+        { id:"dcui-hide-gallery-cover", label:"대문 이미지 숨김", key:GALLERY_COVER_HIDDEN_KEY, apply:v=>this.setGalleryCoverHidden(v) },
+        { id:"dcui-show-user-identifier", label:"이용자 식별 코드 표시", key:USER_IDENTIFIER_VISIBLE_KEY, apply:v=>this.setUserIdentifierVisible(v) },
+        { id:"dcui-enable-concept-alarm", label:"개념글 알림", key:CONCEPT_ALARM_ENABLED_KEY, apply:v=>ConceptAlarmController.setEnabled(v) },
+        ...AUTHOR_POST_FILTERS.map(filter => ({...filter, apply:syncAuthorPostFilters})),
       ];
-
       const fragment = document.createDocumentFragment();
-      for (const control of controls) {
-        const item = document.createElement("li");
-        item.className = "dcui-custom-setting";
-        item.innerHTML = `
-          <span class="checkbox">
-            <label for="${control.id}">${control.label}</label>
-            <input type="checkbox" id="${control.id}">
-            <em class="checkmark" aria-hidden="true"></em>
-          </span>
-        `;
-        const input = item.querySelector("input");
-        input.checked = control.checked;
-        input.addEventListener("change", () => control.change(input.checked));
-        fragment.appendChild(item);
+      for (const c of controls) {
+        c.row = document.createElement("li");
+        c.row.className = "dcui-custom-setting";
+        c.row.innerHTML = `<span class="checkbox"><label for="${c.id}">${c.label}</label>
+          <input type="checkbox" id="${c.id}"><em class="checkmark" aria-hidden="true"></em></span>`;
+        c.input = c.row.querySelector("input");
+        fragment.appendChild(c.row);
       }
       list.prepend(fragment);
-      this.setFeaturedHidden(this.isFeaturedHidden(), false);
+      return {list, controls, refresh:mountScopedControls(list, controls)};
     },
 
-    isFeaturedHidden() {
-      return GM_getValue("dcui:featured-hidden",
-        GM_getValue("dcui:featured-realtime-collapsed", false) === true
-          && GM_getValue("dcui:featured-concept-collapsed", false) === true) === true;
-    },
-
-    setFeaturedHidden(hidden, persist = true) {
+    setFeaturedHidden(hidden) {
       const value = Boolean(hidden);
-      if (persist) GM_setValue("dcui:featured-hidden", value);
       document.documentElement.classList.toggle("dcui-featured-hidden", value);
       const input = document.getElementById("dcui-hide-featured");
       if (input) input.checked = value;
     },
 
-    setGalleryCoverHidden(hidden, persist = true) {
+    setGalleryCoverHidden(hidden) {
       const value = Boolean(hidden);
-      if (persist) GM_setValue(GALLERY_COVER_HIDDEN_KEY, value);
       document.documentElement.classList.toggle("dcui-gallery-cover-hidden", value);
       const input = document.getElementById("dcui-hide-gallery-cover");
       if (input) input.checked = value;
     },
 
-    setUserIdentifierVisible(visible, persist = true) {
+    setUserIdentifierVisible(visible) {
       const value = Boolean(visible);
-      if (persist) GM_setValue(USER_IDENTIFIER_VISIBLE_KEY, value);
       document.documentElement.classList.toggle("dcui-user-identifier-visible", value);
       const input = document.getElementById("dcui-show-user-identifier");
       if (input) input.checked = value;
@@ -2427,7 +2703,7 @@
     maxSeen: 500,
 
     isEnabled() {
-      return GM_getValue(CONCEPT_ALARM_ENABLED_KEY, true) !== false;
+      return effectiveSetting(CONCEPT_ALARM_ENABLED_KEY) !== false;
     },
 
     syncDocumentState() {
@@ -2445,7 +2721,6 @@
 
     setEnabled(enabled) {
       const value = Boolean(enabled);
-      GM_setValue(CONCEPT_ALARM_ENABLED_KEY, value);
       const input = document.getElementById("dcui-enable-concept-alarm");
       if (input) input.checked = value;
       if (value) AutomatedRequestCoordinator.resume();
@@ -2949,6 +3224,8 @@
           gap: 7px;
           font-family: Arial, "Malgun Gothic", sans-serif;
         }
+        body:has(#dcui-recap-progress) #dc-concept-alarm-stack { bottom:148px; }
+        body:has(#dcui-recap-progress[data-compact]) #dc-concept-alarm-stack { bottom:62px; }
         #dc-concept-alarm-stack .dc-concept-alarm-toast {
           display: block;
           width: 100% !important;
@@ -3340,6 +3617,9 @@
         if (nativeLogout?.href) loginLink.href = nativeLogout.href;
       }
       const gallogBase = DcAdapter.ownGallogUrl().replace(/\/$/, "");
+      if (isLoggedIn && gallogBase.startsWith('https://gallog.dcinside.com/')) {
+        mountRecapProgress(recapBackground(gallogBase.split('/').at(-1)));
+      }
       shell.querySelector('[data-role="myInfo"]').href = gallogBase || "https://gallog.dcinside.com/";
       shell.querySelector('[data-role="myPosts"]').href = `${gallogBase}/posting`;
       shell.querySelector('[data-role="myComments"]').href = `${gallogBase}/comment`;
@@ -3388,8 +3668,12 @@
           </ul>
         </section>
       `;
-      this.mountGallerySettings(sidebar);
+      const settings = this.mountGallerySettings(sidebar);
       this.mountNativeAlarm(sidebar, loginLink);
+      if (settings) {
+        const refreshPins = mountSettingsPins(settings.card, settings.list);
+        mountSettingsManager(settings.card, settings.controls, settings.refresh, refreshPins);
+      }
       const conceptShortcut = sidebar.querySelector('[data-role="sideConcept"]');
       const writeShortcut = sidebar.querySelector('[data-role="sideWrite"]');
       if (context.isRealtimeBest) {
@@ -3466,12 +3750,12 @@
       const settingList = bundle.querySelector(".setting_list");
       settingList?.classList.add("dcui-gallery-settings-list");
       if (settingList) settingList.style.display = "block";
-      CustomSettingsController.mount(settingList);
+      const settings = CustomSettingsController.mount(settingList);
       this.ensureNativeSettingsAnchor();
       card.querySelector(".dcui-gallery-settings-body").appendChild(bundle);
       sidebar.querySelector(".dcui-hotkeys")?.insertAdjacentElement("afterend", card);
       SettingsModalView.mount(card);
-      return card;
+      return settings && {card, ...settings};
     },
 
     mountFavoriteShortcuts(sidebar) {
@@ -3580,7 +3864,7 @@
       card.className = "dcui-side-card dcui-native-alarm";
       card.innerHTML = `
         <div class="dcui-side-title">
-          <strong>내 알림<em aria-hidden="true"></em></strong>
+          <strong>내 알림<em role="status" aria-atomic="true"></em></strong>
           <button type="button" data-role="nativeAlarm" aria-controls="dcui-alarm-body">보이기</button>
         </div>
         <div id="dcui-alarm-body" data-role="nativeAlarmMount" hidden></div>
@@ -3612,13 +3896,33 @@
         });
       }
 
-      const syncUnread = () => {
-        indicator.classList.toggle("dcui-has-native-alarm", Boolean(nativeLink?.querySelector(".icon_noti.new")));
+      const list = nativePanel?.querySelector(".notice_list");
+      let pending = Boolean(nativeLink?.querySelector(".icon_noti.new") && !list?.childElementCount);
+      const syncUnread = (records = []) => {
+        if (records.some(record => list?.contains(record.target))) pending = false;
+        else if (records.length) pending = Boolean(nativeLink?.querySelector(".icon_noti.new"));
+        const count = list?.querySelectorAll(":scope > li:has(.new)").length || 0;
+        const value = pending ? "N" : count ? String(count) : "";
+        if (indicator.textContent === value) return;
+        indicator.textContent = value;
+        indicator.classList.toggle("dcui-has-native-alarm", Boolean(value));
+        if (value) {
+          indicator.setAttribute("aria-label", pending ? "새 알림 있음" : `읽지 않은 알림 ${count}개`);
+        } else indicator.removeAttribute("aria-label");
       };
       syncUnread();
-      if (nativeLink && typeof MutationObserver === "function") {
-        const observer = new MutationObserver(syncUnread);
-        observer.observe(nativeLink, { attributes: true, childList: true, subtree: true });
+      const observer = new MutationObserver(syncUnread);
+      const watch = { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] };
+      if (nativeLink) observer.observe(nativeLink, watch);
+      if (list) {
+        observer.observe(list, watch);
+        list.addEventListener("click", event => {
+          if (event.target.closest("button")) return;
+          const row = event.target.closest("a")?.closest("li");
+          if (row?.parentElement !== list) return;
+          const marks = row.querySelectorAll(".new");
+          if (marks.length) setTimeout(() => marks.forEach(mark => mark.remove()), 0);
+        });
       }
 
       const selectPage = this.mountAlarmPager(nativePanel);
@@ -4133,15 +4437,24 @@
         html.dcui-enabled #dcui-sidebar .dcui-native-alarm .btn_noti_setting::before {
           content: none;
         }
-        html.dcui-enabled #dcui-sidebar .dcui-native-alarm strong em {
-          display: none;
-          width: 4px;
-          height: 4px;
-          margin: 0 0 7px 3px;
-          border-radius: 50%;
-          background: #d31900;
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm .dcui-side-title > strong {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
         }
-        html.dcui-enabled #dcui-sidebar .dcui-native-alarm strong em.dcui-has-native-alarm {
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm .dcui-side-title > strong > em {
+          display: none;
+          min-width: 16px;
+          height: 16px;
+          padding: 0 4px;
+          border-radius: 8px;
+          background: #d32f2f;
+          color: #fff;
+          font: bold 11px/16px Arial, sans-serif;
+          text-align: center;
+          font-variant-numeric: tabular-nums;
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm .dcui-side-title > strong > em.dcui-has-native-alarm {
           display: inline-block;
         }
         html.dcui-enabled #dcui-sidebar #dcui-alarm-body > a {
@@ -4624,6 +4937,46 @@
           position: relative;
           overflow: visible;
         }
+        #dcui-sidebar .dcui-manage-settings {
+          width:100%; padding:6px; border:0; border-top:1px solid var(--dcui-color-border);
+          font:11px/17px var(--dcui-font); color:var(--dcui-color-link); background:var(--dcui-color-subtle); cursor:pointer;
+        }
+        #dcui-sidebar .dcui-gallery-settings:has(.dcui-pin-editor:not([hidden])) .dcui-manage-settings { display:none; }
+        #dcui-sidebar dialog.dcui-settings-manager {
+          position:fixed; inset:0; margin:auto; width:min(390px,94vw); max-height:80vh; height:fit-content;
+          padding:16px; background:var(--dcui-color-surface); color:var(--dcui-color-text);
+          border:1px solid var(--dcui-color-border-strong); font:12px/1.6 var(--dcui-font); text-align:left;
+        }
+        #dcui-sidebar .dcui-settings-manager::backdrop { background:rgba(0,0,0,.35); }
+        #dcui-sidebar .dcui-settings-manager header, #dcui-sidebar .dcui-manage-actions {
+          display:flex; justify-content:space-between; align-items:center; gap:5px;
+        }
+        #dcui-sidebar .dcui-settings-manager p { margin:10px 0; word-break:keep-all; }
+        #dcui-sidebar .dcui-settings-manager button {
+          border:1px solid var(--dcui-color-border); background:var(--dcui-color-subtle);
+          font:inherit; color:var(--dcui-color-link); padding:4px 9px; cursor:pointer;
+        }
+        #dcui-sidebar .dcui-settings-manager [hidden] { display:none!important; }
+        #dcui-sidebar .dcui-settings-manager button:disabled { opacity:.5; cursor:default; }
+        #dcui-sidebar .dcui-settings-manager [data-changes] { max-height:38vh; overflow:auto; margin-top:10px; }
+        #dcui-sidebar .dcui-settings-manager label { display:flex; gap:6px; align-items:center; padding:5px 0; cursor:pointer; overflow-wrap:anywhere; }
+        #dcui-sidebar .dcui-settings-manager input[type=checkbox] { appearance:auto; width:14px; height:14px; flex:none; }
+        #dcui-sidebar .dcui-gallery-settings-collapsed .dcui-settings-edit,
+        #dcui-sidebar .dcui-setting-scope[hidden],
+        #dcui-sidebar .dcui-pin-editor[hidden],
+        #dcui-sidebar .dcui-gallery-settings-list ul[hidden] { display:none!important; }
+        #dcui-sidebar .dcui-settings-edit { margin-left:auto; }
+        #dcui-sidebar .dcui-settings-edit + .dcui-gallery-settings-toggle { margin-left:9px!important; }
+        #dcui-sidebar .dcui-gallery-settings-collapsed .dcui-gallery-settings-toggle { margin-left:auto!important; }
+        #dcui-sidebar .dcui-pin-editor button {
+          display:flex; justify-content:space-between; align-items:center; width:100%; min-height:28px;
+          padding:4px 9px; border:0; border-bottom:1px solid var(--dcui-color-border);
+          cursor:pointer; background:var(--dcui-color-surface); color:var(--dcui-color-text-soft); font:11px/17px var(--dcui-font);
+        }
+        #dcui-sidebar .dcui-pin-editor button:hover { background:var(--dcui-color-surface-muted); }
+        #dcui-sidebar .dcui-pin-editor span { font-size:15px; }
+        #dcui-sidebar .dcui-pin-editor [aria-pressed=true] { color:var(--dcui-color-link); font-weight:bold; }
+        #dcui-sidebar .dcui-gallery-settings-list li.dcui-pin-end { box-shadow:inset 0 -1px var(--dcui-color-link); border-bottom-color:var(--dcui-color-link)!important; }
         html.dcui-enabled #dcui-sidebar .dcui-gallery-settings-body {
           position: relative;
           padding: 0;
@@ -11213,26 +11566,14 @@
     },
   });
 
-  function authorPostFilterEnabled({ key, value = true }) {
-    return GM_getValue(key, false) === value;
-  }
-
-  function setAuthorPostFilter({ key, value = true }, checked) {
-    const selected = checked ? value : false;
-    GM_setValue(key, selected);
-    for (const filter of AUTHOR_POST_FILTERS) {
-      if (filter.key !== key) continue;
-      const enabled = selected === (filter.value ?? true);
-      document.documentElement.classList.toggle(filter.id, enabled);
-      const input = document.getElementById(filter.id);
-      if (input) input.checked = enabled;
+  function syncAuthorPostFilters() {
+    for (const { id, key, value = true } of AUTHOR_POST_FILTERS) {
+      document.documentElement.classList.toggle(id, effectiveSetting(key) === value);
     }
   }
 
   function mountAuthorPostFilters() {
-    for (const filter of AUTHOR_POST_FILTERS) {
-      document.documentElement.classList.toggle(filter.id, authorPostFilterEnabled(filter));
-    }
+    syncAuthorPostFilters();
     if (document.getElementById('dcui-author-post-filter-style')) return;
     const style = document.createElement('style');
     style.id = 'dcui-author-post-filter-style';
@@ -11249,10 +11590,196 @@
     document.head.append(style);
   }
 
+  function recapBackground(accountId) {
+    if (!accountId || !/^[\w-]+$/.test(accountId) || window !== window.top ||
+        typeof GM_openInTab !== 'function' || typeof GM_addValueChangeListener !== 'function') return null;
+    const home = 'https://gallog.dcinside.com/' + accountId;
+    const key = 'dcui:gallog-recap:job:' + accountId + ':2026';
+    const stopKey = key + ':stop';
+    const current = () => GM_getValue(key,null);
+    const active = job => job && ['starting','calendar','collecting'].includes(job.phase);
+    const live = job => active(job) && Date.now()-job.at < 120000;
+    const worker = location.origin === 'https://gallog.dcinside.com' && location.hash.match(/^#dcui-worker-([a-f0-9-]+)$/)?.[1];
+    const listeners = new Set();
+    let expiry;
+    function receive(job) {
+      clearTimeout(expiry);
+      if (active(job) && !live(job)) job = {...job,phase:'paused'};
+      if (live(job) || job?.phase === 'done' && Date.now()-job.at < 60000) {
+        const ttl = job.phase === 'done' ? 60000 : 120000;
+        expiry = setTimeout(()=>receive(current()),Math.max(50,job.at+ttl-Date.now()+10));
+      }
+      for (const listener of listeners) listener(job);
+    }
+    function write(job) {
+      GM_setValue(key,job);
+      receive(job);
+    }
+    function watch(listener) {
+      listeners.add(listener);
+      receive(current());
+      return ()=>listeners.delete(listener);
+    }
+    function start(retry,refreshCalendar=false) {
+      const old = current();
+      if (live(old)) return receive(old);
+      if (!retry && (active(old) || old?.phase === 'paused' || GM_getValue('dcui:gallog-recap:empty',false))) return;
+      if (retry && old?.phase !== 'done' && old?.refreshCalendar && !old.kind) refreshCalendar = true;
+      const id = crypto.randomUUID();
+      const job = {id,phase:'starting',at:Date.now(),retry,refreshCalendar,percent:retry && !refreshCalendar ? old?.percent ?? 0 : 0};
+      write(job);
+      try {
+        const tab = GM_openInTab(home+'#dcui-worker-'+id,{active:false,insert:true,setParent:false});
+        if (!tab) throw Error('리캡 탭을 열 수 없습니다.');
+        tab.onclose = ()=>setTimeout(()=>{
+          const value = current();
+          if (value?.id===id && active(value)) write({...value,phase:'paused',at:Date.now()});
+        },300);
+      } catch (error) {
+        write({...job,phase:'paused'});
+        console.warn('DC UI 리캡',error);
+      }
+    }
+    function stop() {
+      const job = current();
+      if (!live(job)) return;
+      GM_setValue(stopKey,job.id);
+      if (job.phase==='starting') write({...job,phase:'paused',at:Date.now()});
+    }
+    if (!worker) {
+      GM_addValueChangeListener(key,(_key,_before,job,remote)=>{if(remote) receive(job)});
+      window.addEventListener('pageshow',event=>{if(event.persisted) receive(current())});
+    }
+    async function run(collect) {
+      const job = current();
+      if (!worker) return;
+      if (GM_getValue(stopKey,'')===worker) {
+        window.close();
+        return;
+      }
+      if (job?.id!==worker || job.phase!=='starting' || !live(job)) return;
+      history.replaceState(history.state,'',location.pathname);
+      let finished = false;
+      let leaving = false;
+      const cancel = new AbortController();
+      const finish = complete=>{
+        if (finished) return;
+        finished = true;
+        const value = current();
+        if (value?.id===worker) write({...value,phase:complete?'done':'paused',percent:complete?100:value.percent,at:Date.now()});
+      };
+      const publish = update=>{
+        if (finished || cancel.signal.aborted) return;
+        const value = current();
+        if (value?.id!==worker || GM_getValue(stopKey,'')===worker) return cancel.abort();
+        write({...value,...update,at:Date.now()});
+      };
+      GM_addValueChangeListener(stopKey,(_key,_old,id)=>{if(id===worker) cancel.abort()});
+      GM_addValueChangeListener(key,(_key,_old,next)=>{if(next?.id!==worker) cancel.abort()});
+      window.addEventListener('pagehide',()=>{leaving=true;cancel.abort();finish(false)},{once:true});
+      try {
+        await navigator.locks.request('dcui-recap-worker:'+accountId,{ifAvailable:true},async lock=>{
+          if (!lock || current()?.id!==worker || current()?.phase!=='starting') return;
+          publish({phase:'starting'});
+          if (cancel.signal.aborted) return;
+          const ok = await collect(job.retry,publish,cancel.signal,job.refreshCalendar);
+          finish(ok && !cancel.signal.aborted);
+        });
+      } finally {
+        finish(false);
+        await new Promise(resolve=>setTimeout(resolve,200));
+        if (!leaving) window.close();
+      }
+    }
+    return {home,worker,watch,start,stop,live,run,dismissedKey:key+':dismissed'};
+  }
+
+  function mountRecapProgress(background, openResult) {
+    if (!background || background.worker || document.getElementById('dcui-recap-progress')) return;
+    let host, panel, visibleId, hiddenId, time;
+    function hide() {
+      host?.remove();
+      host = null;
+      visibleId = null;
+    }
+    GM_addValueChangeListener(background.dismissedKey,(_key,_old,id)=>{
+      if (id && id === visibleId) hide();
+    });
+    const minimizedKey = 'dcui:gallog-recap:minimized';
+    function create() {
+      time = new Intl.DateTimeFormat('ko-KR',{hour:'numeric',minute:'2-digit'});
+      host = document.createElement('div');
+      host.id = 'dcui-recap-progress';
+      panel = host.attachShadow({mode:'closed'});
+      panel.innerHTML = `<style>
+        :host{all:initial;position:fixed;right:18px;bottom:18px;z-index:11001;color-scheme:light dark}
+        *{box-sizing:border-box} [hidden]{display:none!important}
+        section{width:min(274px,calc(100vw - 36px));padding:12px 14px;background:#fff;color:#202b50;border:1px solid #3b4890;border-radius:6px;box-shadow:0 3px 14px #1113;font:13px/1.5 "Malgun Gothic",sans-serif}
+        header,footer{display:flex;align-items:center;gap:8px}
+        strong,small{flex:1} b{font-variant-numeric:tabular-nums;color:#354aba}small{font-size:12px;color:#505972}
+        progress{display:block;width:100%;height:9px;margin:8px 0;accent-color:#3b4890}
+        button{cursor:pointer;font:inherit;color:inherit;background:none;border:0;padding:0 3px}
+        footer button{background:#3b4890;color:white;border-radius:3px;padding:3px 9px}
+        footer{margin-top:7px}section.compact{width:auto;padding:7px 11px}section.compact footer,section.compact progress{display:none}
+        section.dark{background:#202020;border-color:#606577;color:#eee}section.dark b{color:#aabfff}section.dark small{color:#ccc}
+      </style><section aria-label="디시 리캡"><header><strong></strong><b></b><button type="button" class="fold"></button><button type="button" class="dismiss" aria-label="닫기">×</button></header>
+      <progress max="100" aria-label="집계 진행률"></progress><footer><small></small><button type="button" class="action"></button></footer></section>`;
+      document.body.append(host);
+    }
+    background.watch(function render(job){
+      const running = background.live(job);
+      const done = job?.phase==='done';
+      if (!job || (done && Date.now()-job.at>=60000) ||
+          (!running && (hiddenId===job.id || GM_getValue(background.dismissedKey,null)===job.id))) return hide();
+      visibleId = job.id;
+      if (!host) create();
+      const q = selector=>panel.querySelector(selector);
+      const box=q('section'),fold=q('.fold'),action=q('.action'),dismiss=q('.dismiss');
+      box.classList.toggle('dark',!!document.getElementById('css-darkmode'));
+      const compact = running && GM_getValue(minimizedKey,false);
+      box.classList.toggle('compact',!!compact);
+      host.toggleAttribute('data-compact',!!compact);
+      fold.hidden=!running;
+      fold.textContent=compact?'＋':'−';
+      fold.setAttribute('aria-label',compact?'펼치기':'최소화');
+      fold.onclick=()=>{GM_setValue(minimizedKey,!compact);render(job)};
+      dismiss.hidden=!!running;
+      dismiss.onclick=()=>{
+        hiddenId = job.id;
+        hide();
+        GM_setValue(background.dismissedKey,job.id);
+      };
+      q('strong').textContent=running?'디시 리캡 집계 중':done?'디시 리캡 완료':'디시 리캡 중단';
+      const calendar=job.phase==='calendar'||job.phase==='starting';
+      q('b').textContent=calendar?'':job.percent+'%';
+      const bar=q('progress');
+      bar.hidden=!running;
+      if(calendar)bar.removeAttribute('value');else bar.value=job.percent;
+      q('small').textContent=calendar?(job.month?job.month+'월 달력 갱신 중':'리캡 준비 중'):
+        done?'갤러리별 집계 완료':!job.kind?'활동 달력':(job.kind==='comments'?'댓글':'게시글')+(job.page?' '+job.page+'페이지':'')+
+        (running && job.eta?' · '+time.format(job.eta)+' 예정':'');
+      action.textContent=running?'중단':done?'리캡 열기':'다시 시작';
+      action.onclick=()=>{
+        if (running) background.stop();
+        else if (!done) background.start(true);
+        else {
+          dismiss.click();
+          if (openResult) openResult();
+          else GM_openInTab(background.home+'#dcui-result',{active:true,insert:true});
+        }
+      };
+    });
+  }
+
   function mountGallogRecap() {
     const match = location.pathname.match(/^\/([a-zA-Z0-9_-]+)\/?$/);
-    if (!match || window !== window.top || GM_getValue(THEME_ENABLED_KEY, true) === false) return;
-    if (new URLSearchParams(location.search).has('date')) return;
+    if (window !== window.top || GM_getValue(THEME_ENABLED_KEY, true) === false) return;
+    if (!match || new URLSearchParams(location.search).has('date')) {
+      if (document.getElementById('btn_gallog_conf')) {
+        mountRecapProgress(recapBackground(location.pathname.split('/')[1]));
+      }
+      return;
+    }
     const accountId = match[1];
 
     const grassStyle = `
@@ -11318,10 +11845,16 @@
     .gallery-bar i{display:block;height:100%;background:#a4b9f4}
     .gallery-ranks li:first-child i{background:#2547d8}
     .gallery-more,.gallery-stop,.gallery-modes button[aria-pressed="false"]{background:transparent;color:#3b4890}
-    .gallery-modes{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:12px}
+    .gallery-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin-bottom:12px}
+    .gallery-modes{display:flex;flex-wrap:wrap;gap:4px}
+    .gallery-meter{display:flex;flex:1 1 154px;align-items:center;gap:8px;color:#2547d8;font-weight:700;font-variant-numeric:tabular-nums}
+    .gallery-meter progress{flex:1;min-width:0;height:8px;border:0;border-radius:4px;overflow:hidden;accent-color:#2547d8}
+    .gallery-meter progress::-webkit-progress-bar{background:#e2e7f5}
+    .gallery-meter progress::-webkit-progress-value{background:#2547d8;border-radius:4px}
+    .gallery-meter span{min-width:4ch;text-align:right}
     .gallery-more{margin-top:12px}
     .gallery-message,.gallery-progress{margin:8px 0 0}
-    .gallery-progress{color:#485371}
+    .gallery-progress,.gallery-calendar-status{color:#485371}
     `;
 
     const DAY_MS = 86_400_000;
@@ -11477,10 +12010,13 @@
       monthLabelObservers.set(target, observer);
     }
 
+    const background = recapBackground(accountId);
     const recapLock = 'dc-recap-network';
+    const recapClock = () => performance.timeOrigin + performance.now();
     const recapEmptyKey = 'dcui:gallog-recap:empty';
     const galleryResultKey = `dcui:gallog-recap:galleries:v1:${accountId}:2026`;
     const galleryCommentResultKey = galleryResultKey.replace(':galleries:',':gallery-comments:');
+    const recapPendingKey = galleryResultKey + ':pending';
     const galleryModes = {total:'합계',posts:'글',comments:'댓글'};
     const galleryFamilies = {G:'main', E:'mgallery', N:'mini', P:'person'};
     class EmptyRecapResponse extends Error {}
@@ -11498,14 +12034,14 @@
       const scope = doc.querySelector(kind === 'posts' ? '.gallog_cont.postings' : '.gallog_cont.comments');
       const owner = doc.querySelector(`.gallog_menu .${kind === 'posts' ? 'posting' : 'comment'} a[href]`);
       const totalText = scope?.querySelector('.choice_sect button.on .num')?.textContent.trim() ?? '';
-      if (!scope || !owner || new URL(owner.getAttribute('href'), url).href !== listUrl.href || !/^\([\d,]+\)$/.test(totalText)) {
-        throw Error('게시글 목록을 확인할 수 없습니다.');
+      if (!scope || !owner || new URL(owner.getAttribute('href'), url).href.replace(/\/$/,'') !== listUrl.href || !/^\([\d,]+\)$/.test(totalText)) {
+        throw Error('활동 목록을 확인할 수 없습니다.');
       }
       const total = Number(totalText.replace(/\D/g,''));
       const page = Number(url.searchParams.get('p') || 1);
       const paging = scope.querySelector('.bottom_paging_box');
       if (!paging || Number(paging.querySelector('em')?.textContent.trim() || page) !== page || !Number.isSafeInteger(total)) {
-        throw Error('게시글 페이지를 확인할 수 없습니다.');
+        throw Error('활동 페이지를 확인할 수 없습니다.');
       }
       const links = new Map();
       let last;
@@ -11515,7 +12051,7 @@
         const number = Number(target.searchParams.getAll('p').at(-1));
         if (target.origin !== listUrl.origin || target.pathname.replace(/\/$/,'') !== listUrl.pathname
           || [...target.searchParams.keys()].some(key => key !== 'p') || !Number.isSafeInteger(number) || number < 1) {
-          throw Error('게시글 페이지 주소가 올바르지 않습니다.');
+          throw Error('활동 페이지 주소가 올바르지 않습니다.');
         }
         target.searchParams.set('p',number);
         links.set(number,target);
@@ -11530,13 +12066,13 @@
         const date = row.querySelector('.date')?.textContent.trim().match(/^\d{4}\.\d{2}\.\d{2}(?:\s|$)/)?.[0].trim().replaceAll('.','-');
         const time = Date.parse(date);
         if (href?.origin !== 'https://gall.dcinside.com' || !galleryPageUrl(id) || !/^\d+$/.test(href.searchParams.get('no') ?? '')
-          || !row.dataset.no || !Number.isFinite(time) || isoDay(time) !== date) throw Error('게시글 정보를 확인할 수 없습니다.');
+          || !row.dataset.no || !Number.isFinite(time) || isoDay(time) !== date) throw Error('활동 정보를 확인할 수 없습니다.');
         return {key:row.dataset.no,id,date,name:row.querySelector('.gall_name')?.textContent.trim() || id.split(':')[1]};
       });
-      if (total && !records.length) throw Error('게시글 목록을 확인할 수 없습니다.');
+      if (total && !records.length) throw Error('활동 목록을 확인할 수 없습니다.');
       const next = links.get(page+1);
       if (!next && (paging.querySelector('.page_next,.page_end') || [...links.keys()].some(number => number > page))) {
-        throw Error('다음 게시글 페이지를 확인할 수 없습니다.');
+        throw Error('다음 활동 페이지를 확인할 수 없습니다.');
       }
       return {total,page,records,next,previous:links.get(page-1),last};
     }
@@ -11555,56 +12091,188 @@
         }
         galleries.set(id,{id,name:String(item.ko_name || code),posts});
       }
-      if ([...galleries.values()].reduce((sum,row)=>sum+row.posts,0) !== total) throw Error('갤러리별 합계가 전체 글 수와 다릅니다.');
+      if ([...galleries.values()].reduce((sum,row)=>sum+row.posts,0) !== total) return null;
       return galleries;
     }
 
-    async function collectRecapGalleries(period, activity, kind, signal) {
+    function recapDates(activity,kind) {
+      return [...activity.dates].filter(([,day])=>day[kind]).sort().map(([date,day])=>[date,day[kind]]);
+    }
+
+    function validGalleryRows(stored,kind) {
+      return Array.isArray(stored?.rows) && stored.rows.every(row=>galleryPageUrl(row.id) && typeof row.name === 'string'
+        && Number.isSafeInteger(row[kind]) && row[kind]>0)
+        && stored.rows.reduce((sum,row)=>sum+row[kind],0) === stored[kind];
+    }
+
+    function recapSnapshot(raw) {
+      try {
+        const [start,,dates,reverse,first,last,totals] = JSON.parse(raw);
+        const [,total,records] = JSON.parse(first);
+        return {start,dates:dates.filter(([,n])=>n).sort(),reverse:Boolean(reverse),first,last,totals,total,head:records[0]};
+      } catch { return null; }
+    }
+
+    async function collectRecapGalleries(period, activity, kind, signal, progress, report) {
       if (!activity.complete) throw Error('연간 달력을 먼저 갱신해 주세요.');
       const count = activity[kind];
-      if (!count) return [];
+      if (!count) return {rows:[]};
       const isPosts = kind === 'posts';
       const listUrl = new URL(`/${accountId}/${isPosts ? 'posting' : 'comment'}`,location.origin);
-      const checkpointKey = (isPosts ? galleryResultKey : galleryCommentResultKey) + ':checkpoint';
-      const start = isoDay(period.start), end = isoDay(period.end);
-      const readPage = async url => parseGalleryActivity(await fetchRecapText(url,signal),url,listUrl,kind);
+      const key = isPosts ? galleryResultKey : galleryCommentResultKey;
+      const checkpointKey = key + ':checkpoint';
+      const checkpoint = GM_getValue(checkpointKey,null);
+      const prior = recapSnapshot(checkpoint?.snapshot);
+      const byDate = recapDates(activity,kind);
+      const start = isoDay(period.start), end = activity.period.today;
+      const readPage = async url => {
+        progress.page = Number(url.searchParams.get('p') || 1);
+        return parseGalleryActivity(await fetchRecapText(url,signal),url,listUrl,kind);
+      };
       const first = await readPage(listUrl);
       const outside = first.total - count;
-      if (outside < 0) throw Error('달력과 목록의 활동 수가 다릅니다.');
+      if (outside < 0) {
+        Object.assign(progress,{calendarCount:count,listCount:first.total});
+        throw Error('달력과 목록의 활동 수가 다릅니다.');
+      }
       const beginsInYear = first.records.every(({date})=>date >= start && date <= end);
       const latestInYear = first.records[0]?.date <= end;
+      const identity = row=>[row.key,row.id,row.date];
+      const head = latestInYear ? identity(first.records[0]) : null;
+      let baseline;
+      const finish = galleries=>{
+        const rows = [...galleries.values()].filter(row=>row[kind]>0).sort((a,b)=>b[kind]-a[kind] || a.id.localeCompare(b.id));
+        if (rows.reduce((sum,row)=>sum+row[kind],0) !== count) throw Error('연간 갤러리 합계가 달력과 다릅니다.');
+        return {rows,head:baseline?.head ?? head,total:baseline?.total ?? first.total};
+      };
+      async function additions(old,frozen=false) {
+        const latest = old.dates.at(-1)?.[0];
+        if ((!head && !frozen) || !latest || latest < start || latest > end) return;
+        const delta = new Map(byDate);
+        let extra = count;
+        for (const [date,n] of old.dates) {
+          const difference = (delta.get(date) ?? 0)-n;
+          if (difference < 0 || (difference && (date !== latest || !old.head))) return;
+          delta.set(date,difference);
+          extra -= n;
+        }
+        if (frozen) extra = first.total-old.total;
+        if (extra <= 0 || (old.total != null && old.total+extra !== first.total)
+            || [...delta].some(([date,n])=>n && date < latest)) return;
+        const added = new Map();
+        let page = first, previous = frozen ? isoDay(period.end) : end;
+        while (page.total === first.total) {
+          for (const row of page.records) {
+            if (added.size === extra) {
+              if ((!frozen && row.date !== latest) || added.has(row.key) ||
+                  (old.head && JSON.stringify(identity(row)) !== JSON.stringify(old.head))) return;
+              return added;
+            }
+            if (added.has(row.key) || row.date > previous || (frozen ? row.date < latest : !delta.get(row.date))) return;
+            previous = row.date;
+            if (!frozen) delta.set(row.date,delta.get(row.date)-1);
+            added.set(row.key,row);
+          }
+          if (!page.next) return;
+          const left = (frozen ? 0 : extra-added.size)+(old===prior ? checkpoint.remaining : 0);
+          report(kind,Math.min(count-1,count-left),{page:page.page,remainingPages:Math.ceil((left+1)/20)});
+          page = await readPage(page.next);
+        }
+      }
+      function merge(rows,added) {
+        const map = new Map(rows.map(row=>[row.id,{...row}]));
+        for (const row of added.values()) {
+          const gallery = map.get(row.id) ?? {id:row.id,name:row.name,[kind]:0};
+          gallery[kind]++;
+          map.set(row.id,gallery);
+        }
+        return map;
+      }
+      const stored = GM_getValue(key,null);
+      if (!checkpoint && validGalleryRows(stored,kind) && stored[kind]>0 && stored[kind]<count) {
+        let dates;
+        try { dates = JSON.parse(stored.byDate); } catch {}
+        if (Array.isArray(dates) && dates.every(pair=>Array.isArray(pair) && Number.isSafeInteger(pair[1]) && pair[1]>0)
+            && dates.reduce((sum,[,n])=>sum+n,0)===stored[kind]) {
+          const added = await additions({...stored,dates});
+          if (added) return finish(merge(stored.rows,added));
+        }
+      }
       const forwardCost = Math.ceil(count/20)-1;
-      const reverse = isPosts && latestInYear && outside > 0 && first.last && 2+Math.ceil(outside/20) < forwardCost;
-      const allTime = isPosts && !outside && beginsInYear && forwardCost > 0;
-      let galleries = reverse || allTime ? parseGalleryTotals(await fetchRecapText(
+      const keepForward = prior && !prior.reverse && JSON.stringify(prior.dates) === JSON.stringify(byDate);
+      const preferReverse = !keepForward && isPosts && latestInYear && outside > 0 && first.last && 2+Math.ceil(outside/20) < forwardCost;
+      const preferTotals = !keepForward && isPosts && !outside && beginsInYear && forwardCost > 0;
+      const totals = preferReverse || preferTotals ? parseGalleryTotals(await fetchRecapText(
         new URL(`/${accountId}/ajax/config_ajax/load_config`,location.origin),signal,
-        {method:'POST',headers:{'X-Requested-With':'XMLHttpRequest'},body:new URLSearchParams({ci_t:recapCsrf()})}),first.total) : new Map();
-      if (!allTime) {
-        const byDate = [...activity.dates].map(([date,day])=>[date,day[kind]]);
-        const pageSignature = page => JSON.stringify([page.page,page.total,page.records.map(row=>[row.key,row.id,row.date])]);
+        {method:'POST',headers:{'X-Requested-With':'XMLHttpRequest'},body:new URLSearchParams({ci_t:recapCsrf()})}),first.total) : null;
+      const reverse = Boolean(preferReverse && totals);
+      let galleries = totals ?? new Map();
+      if (!preferTotals || !totals) {
+        const pageSignature = page => JSON.stringify([page.page,page.total,page.records.map(identity)]);
         const snapshot = JSON.stringify([start,end,byDate,reverse,pageSignature(first),
           first.last?.href,[...galleries].map(([id,row])=>[id,row.posts]).sort()]);
-        const checkpoint = GM_getValue(checkpointKey,null);
         let expected = new Map(byDate);
         let seen = new Set();
-        let remaining = reverse ? outside : count;
+        const target = reverse ? outside : count;
+        let remaining = target;
+        const notify = () => report(kind,Math.min(count-1,count*(target-remaining)/target),{
+          page:progress.page, remainingPages:Math.ceil(remaining/20)
+        });
         let priorDate;
         let requests = 1;
         let href = reverse ? first.last : listUrl;
-        let current;
-        if (checkpoint?.snapshot === snapshot) {
+        let current, skip = 0;
+        const same = prior?.start === start && prior.reverse === reverse &&
+          prior.first === pageSignature(first) && prior.last === (first.last?.href ?? null) &&
+          JSON.stringify(prior.dates) === JSON.stringify(byDate) &&
+          JSON.stringify(prior.totals) === JSON.stringify([...galleries].map(([id,row])=>[id,row.posts]).sort());
+        if (same) {
           const previousHref = new URL(checkpoint.href);
           const previous = previousHref.href === listUrl.href ? first : await readPage(previousHref);
           const next = reverse ? previous.previous : previous.next;
           if (next && pageSignature(previous) === checkpoint.page) {
+            baseline = checkpoint.baseline;
             expected = new Map(checkpoint.expected);
             seen = new Set(checkpoint.seen);
             galleries = new Map(checkpoint.galleries);
             ({remaining,priorDate,requests} = checkpoint);
             href = next;
+            notify();
             current = await readPage(href);
             if (current.page !== previous.page + (reverse ? -1 : 1)) throw Error('활동 페이지 순서가 달라졌습니다.');
             requests++;
+          }
+        }
+        if (!same && !reverse && prior?.start === start && !prior.reverse && prior.total < first.total) {
+          const frozen = JSON.stringify(prior.dates) === JSON.stringify(byDate);
+          const added = await additions(prior,frozen);
+          if (added && !checkpoint.seen.some(key=>added.has(key))) {
+            const [number,,tail] = JSON.parse(checkpoint.page);
+            let url = new URL(checkpoint.href);
+            let offset = -added.size;
+            while (url) {
+              const page = url.href === listUrl.href ? first : await readPage(url);
+              if (page.total !== first.total || page.page < number) break;
+              const index = Math.max(0,-offset);
+              const slice = page.records.slice(index,index+tail.length-Math.max(0,offset));
+              if (slice.some((row,i)=>JSON.stringify(identity(row))!==JSON.stringify(tail[Math.max(0,offset)+i]))) break;
+              offset += page.records.length;
+              if (offset >= tail.length) {
+                expected = new Map(checkpoint.expected);
+                seen = new Set([...added.keys(),...checkpoint.seen]);
+                galleries = frozen ? new Map(checkpoint.galleries) : merge(checkpoint.galleries.map(([,row])=>row),added);
+                if (frozen) baseline = checkpoint.baseline ?? {head:prior.head,total:prior.total};
+                ({remaining,priorDate} = checkpoint);
+                requests = page.page;
+                current = page;
+                skip = page.records.length-(offset-tail.length);
+                href = url;
+                notify();
+                break;
+              }
+              url = page.next;
+              if (url) report(kind,count-checkpoint.remaining,{page:page.page,remainingPages:Math.ceil((tail.length-offset+checkpoint.remaining)/20)});
+            }
           }
         }
         if (!current) {
@@ -11614,7 +12282,8 @@
         let boundary = false;
         while (true) {
           if (current.total !== first.total) throw Error('전체 활동 수가 달라졌습니다.');
-          const records = reverse ? [...current.records].reverse() : current.records;
+          const records = reverse ? [...current.records].reverse() : current.records.slice(skip);
+          skip = 0;
           for (const row of records) {
             if (seen.has(row.key) || (priorDate && (reverse ? row.date < priorDate : row.date > priorDate))) throw Error('활동 순서가 달라졌습니다.');
             seen.add(row.key);
@@ -11622,7 +12291,12 @@
             if (reverse ? row.date >= start : row.date < start) { boundary = true; break; }
             if (!reverse && row.date > end) continue;
             const gallery = galleries.get(row.id);
-            if (!remaining || (reverse ? !gallery?.[kind] : !expected.get(row.date))) throw Error('달력과 목록의 활동 수가 다릅니다.');
+            if (!remaining || (reverse ? !gallery?.[kind] : !expected.get(row.date))) {
+              const calendarCount = activity.dates.get(row.date)?.[kind] ?? 0;
+              if (reverse) Object.assign(progress,{date:row.date,outsideCount:outside,listCount:outside-remaining+1});
+              else Object.assign(progress,{date:row.date,calendarCount,listCount:calendarCount-(expected.get(row.date) ?? 0)+1});
+              throw Error('달력과 목록의 활동 수가 다릅니다.');
+            }
             if (reverse) {
               gallery[kind]--;
             } else {
@@ -11633,35 +12307,56 @@
           }
           const next = reverse ? current.previous : current.next;
           if (boundary || !next) break;
-          if (isPosts && requests >= 240) throw Error('집계를 완료하지 못했습니다.');
+          if (seen.size >= first.total) throw Error('전체 활동 수와 페이지가 일치하지 않습니다.');
           signal.throwIfAborted();
-          if (isPosts || requests === 1 || requests % 5 === 0) {
-            GM_setValue(checkpointKey,{snapshot,href:href.href,page:pageSignature(current),expected:[...expected],
+          if ((isPosts && requests <= 5) || requests === 1 || requests % 5 === 0) {
+            GM_setValue(checkpointKey,{snapshot,baseline,href:href.href,page:pageSignature(current),expected:[...expected],
               seen:[...seen],galleries:[...galleries],remaining,priorDate,requests});
           }
+          notify();
           const nextPage = await readPage(next);
           if (nextPage.page !== current.page + (reverse ? -1 : 1)) throw Error('활동 페이지 순서가 달라졌습니다.');
           current = nextPage;
           href = next;
           requests++;
         }
-        if (remaining || (reverse && !boundary)) throw Error('연간 활동 수를 확인할 수 없습니다.');
+        if (remaining || (reverse && !boundary)) {
+          if (!reverse) {
+            const [date,missing] = [...expected].find(([,n])=>n>0) ?? [];
+            if (date) {
+              const calendarCount = activity.dates.get(date)[kind];
+              Object.assign(progress,{date,calendarCount,listCount:calendarCount-missing});
+            }
+          }
+          throw Error('연간 활동 수를 확인할 수 없습니다.');
+        }
       }
-      const rows = [...galleries.values()].filter(row=>row[kind]>0).sort((a,b)=>b[kind]-a[kind] || a.id.localeCompare(b.id));
-      if (rows.reduce((sum,row)=>sum+row[kind],0) !== count) throw Error('연간 갤러리 합계가 달력과 다릅니다.');
-      return rows;
+      return finish(galleries);
     }
 
     function galleryLabels(rows) {
-      const counts = new Map();
-      for (const {name} of rows) counts.set(name,(counts.get(name) ?? 0)+1);
       const types = {main:'일반',mgallery:'마이너',mini:'미니',person:'인물'};
-      return rows.map(row=>({...row,label:counts.get(row.name)>1 ? `${row.name} · ${types[row.id.split(':')[0]]}` : row.name}));
+      const suffixes = {
+        main:/\s*갤러리$/, mgallery:/\s*(?:ⓜ|(?:마이너\s*)?갤러리)$/,
+        mini:/\s*(?:미니\s*)?갤러리$/, person:/\s*(?:인물\s*)?갤러리$/,
+      };
+      const counts = new Map();
+      const labels = rows.map(row=>{
+        const type = row.id.split(':')[0];
+        const label = row.name.trim().replace(suffixes[type],'') || row.name;
+        counts.set(label,(counts.get(label) ?? 0)+1);
+        return {...row,label};
+      });
+      for (const row of labels) {
+        if (counts.get(row.label)>1) row.label += ' · ' + types[row.id.split(':')[0]];
+      }
+      return labels;
     }
 
-    function galleryCountText(posts, index, total) {
-      const count = `${number.format(posts)}개`;
-      return index===0 && total ? `${count} · ${Math.round(100*posts/total)}%` : count;
+    function galleryCountText(count, total) {
+      const share = Math.round(100*count/total);
+      const percent = share===0 ? '<1' : share===100 && count<total ? '>99' : share;
+      return `${number.format(count)}개 · ${percent}%`;
     }
 
     function galleryScale(max) {
@@ -11670,15 +12365,36 @@
       return {end:intervals*step,ticks:Array.from({length:intervals+1},(_,index)=>index*step)};
     }
 
-    function createGalleryCard(dialog, period, initialActivity) {
+    function createGalleryCard(dialog, period, initialActivity, publish) {
       const card = makeGrassNode('section');
       card.className = 'recap-galleries';
-      card.innerHTML = '<header><h3>많이 쓴 갤러리</h3><button type="button" class="gallery-stop" hidden>중단</button></header><div class="gallery-modes" role="group" aria-label="갤러리 순위 기준"></div><p class="gallery-progress" role="status" hidden>갤러리 집계 중입니다. 완료될 때까지 새로고침하지 마세요.</p><div class="gallery-axis" aria-hidden="true" hidden></div><ol class="gallery-ranks"></ol><button type="button" class="gallery-more" aria-expanded="false" hidden>전체 보기</button><p class="gallery-message" role="status" hidden></p>';
+      card.innerHTML = '<header><h3>많이 쓴 갤러리</h3><button type="button" class="gallery-stop" hidden>중단</button><button type="button" class="gallery-restart" hidden>다시 시작</button></header><div class="gallery-toolbar"><div class="gallery-modes" role="group" aria-label="갤러리 순위 기준"></div><div class="gallery-meter" hidden><progress max="100" value="0" aria-label="갤러리 집계 진행률"></progress><span aria-hidden="true">0%</span></div></div><p class="gallery-progress" role="status" hidden>갤러리 집계 중입니다. 완료될 때까지 새로고침하지 마세요.</p><div class="gallery-axis" aria-hidden="true" hidden></div><ol class="gallery-ranks"></ol><button type="button" class="gallery-more" aria-expanded="false" hidden>전체 보기</button><p class="gallery-message" role="status" hidden></p>';
       const stop = card.querySelector('.gallery-stop');
       const list = card.querySelector('.gallery-ranks');
       const more = card.querySelector('.gallery-more');
       const status = card.querySelector('.gallery-message');
       const progress = card.querySelector('.gallery-progress');
+      const meter = card.querySelector('.gallery-meter');
+      const bar = meter.querySelector('progress');
+      const percent = meter.querySelector('span');
+      const counted = {posts:0,comments:0};
+      let remoteJob;
+      let lastTick;
+      function report(kind, amount, detail) {
+        counted[kind] = amount;
+        const total = activity.posts + activity.comments;
+        const value = total ? Math.floor(100*(counted.posts+counted.comments)/total) : 0;
+        if (publish && detail) {
+          const now = performance.now();
+          const gap = lastTick ? Math.max(1300,Math.min(10000,now-lastTick)) : 1300;
+          lastTick = now;
+          const pages = detail.remainingPages + (kind==='posts' && !results.comments ? Math.ceil(activity.comments/20) : 0);
+          publish({phase:'collecting',kind,page:detail.page,percent:value,eta:Date.now()+gap*pages});
+        }
+        if (bar.value === value) return;
+        bar.value = value;
+        percent.textContent = value + '%';
+      }
       const axis = card.querySelector('.gallery-axis');
       const modeButtons = new Map();
       const resultKeys = {posts:galleryResultKey,comments:galleryCommentResultKey};
@@ -11691,26 +12407,19 @@
       let controller;
 
       function dateCounts(kind) {
-        return JSON.stringify([...activity.dates].filter(([,day])=>day[kind]).sort()
-          .map(([date,day])=>[date,day[kind]]));
+        return JSON.stringify(recapDates(activity,kind));
       }
 
       function readResult(kind) {
         if (!activity.complete) return null;
         const stored = GM_getValue(resultKeys[kind],null);
-        const rows = stored?.rows;
-        if (Array.isArray(rows) && (stored.byDate === undefined
-            ? !stored.through || stored[kind] === activity[kind]
-            : stored[kind] === activity[kind] && stored.byDate === dateCounts(kind))
-            && rows.every(row=>galleryPageUrl(row.id) && typeof row.name === 'string'
-            && Number.isSafeInteger(row[kind]) && row[kind]>0)
-            && rows.reduce((sum,row)=>sum+row[kind],0) === stored[kind]) return rows;
+        if (validGalleryRows(stored,kind) && stored[kind] === activity[kind] && stored.byDate === dateCounts(kind)) return stored.rows;
         return activity[kind] === 0 ? [] : null;
       }
 
       function draw() {
-        progress.hidden = !controller;
-        stop.hidden = !controller;
+        meter.hidden = progress.hidden = !controller && remoteJob?.phase!=='collecting';
+        stop.hidden = !controller && !background?.live(remoteJob);
         for (const [kind,button] of modeButtons) button.setAttribute('aria-pressed',String(mode===kind));
         const sources = mode === 'total' ? ['posts','comments'] : [mode];
         ranks = null;
@@ -11742,7 +12451,7 @@
           link.title = row.label;
           link.target = '_blank';
           link.rel = 'noopener';
-          const count = makeGrassNode('span',galleryCountText(row.count,index,total));
+          const count = makeGrassNode('span',galleryCountText(row.count,total));
           const bar = makeGrassNode('span');
           bar.className = 'gallery-bar';
           bar.setAttribute('aria-hidden','true');
@@ -11770,12 +12479,20 @@
         draw();
       });
       async function runGalleryCollection() {
-        if (controller || !document.getElementById('btn_gallog_conf')) return;
+        if (controller || !document.getElementById('btn_gallog_conf')) return false;
         controller = new AbortController();
         const {signal} = controller;
+        for (const [kind,key] of Object.entries(resultKeys)) {
+          const checkpoint = GM_getValue(key+':checkpoint',null);
+          const prior = recapSnapshot(checkpoint?.snapshot);
+          const target = prior?.reverse ? prior.total-activity[kind] : activity[kind];
+          const fraction = target && prior && JSON.stringify(prior.dates) === dateCounts(kind)
+            ? Math.max(0,(target-checkpoint.remaining)/target) : 0;
+          report(kind,results[kind] && !checkpoint ? activity[kind] : activity[kind]*fraction);
+        }
         draw();
         try {
-          await navigator.locks.request(recapLock,{signal},async ()=>{
+          return await navigator.locks.request(recapLock,{signal},async ()=>{
             for (const [kind,key] of Object.entries(resultKeys)) {
               signal.throwIfAborted();
               if (GM_getValue(recapEmptyKey,false)) return;
@@ -11783,22 +12500,27 @@
               const saved = readResult(kind);
               if (saved && !GM_getValue(checkpoint,null)) {
                 results[kind] = saved;
+                report(kind,activity[kind]);
                 continue;
               }
+              const progress = {kind, page:1};
               try {
-                const rows = await collectRecapGalleries(period,activity,kind,signal);
+                const {rows,head,total} = await collectRecapGalleries(period,activity,kind,signal,progress,report);
                 signal.throwIfAborted();
-                GM_setValue(key,{through:isoDay(period.end),byDate:dateCounts(kind),[kind]:activity[kind],rows});
+                GM_setValue(key,{head,total,through:activity.period.today,byDate:dateCounts(kind),[kind]:activity[kind],rows});
                 GM_deleteValue(checkpoint);
                 results[kind] = rows;
+                report(kind,activity[kind]);
+                publish?.({phase:'collecting',kind,percent:bar.value,ready:kind});
                 draw();
               } catch (error) {
                 if (signal.aborted) throw error;
                 failed.add(kind);
-                if (error instanceof EmptyRecapResponse) throw error;
-                console.warn('DC UI 갤러리 집계',error);
+                console.warn('DC UI 갤러리 집계',progress,error);
+                return false;
               }
             }
+            return !signal.aborted;
           });
         } catch (error) {
           if (!signal.aborted) console.warn('DC UI 갤러리 집계',error);
@@ -11807,7 +12529,10 @@
           draw();
         }
       }
-      stop.addEventListener('click',()=>controller?.abort());
+      stop.addEventListener('click',()=>{
+        if (controller) controller.abort();
+        else background?.stop();
+      });
       const lifecycle = new AbortController();
       dialog.addEventListener('close',()=>{
         controller?.abort();
@@ -11818,28 +12543,65 @@
       draw();
       dialog.append(card);
       return {
+        cancel(){controller?.abort()},
+        reflect(job,updated){
+          const phaseChanged = remoteJob?.phase !== job.phase;
+          remoteJob = job;
+          if (updated) {
+            activity = updated;
+            for (const kind of Object.keys(resultKeys)) results[kind] = readResult(kind);
+          }
+          bar.value = job.percent;
+          percent.textContent = job.percent+'%';
+          if (phaseChanged || updated) draw();
+        },
+        reset(){
+          failed.clear();
+          counted.posts = counted.comments = 0;
+          draw();
+        },
         ready:updated=>{
           activity = updated;
           for (const kind of Object.keys(resultKeys)) results[kind] = readResult(kind);
           if (activity.complete && !GM_getValue(recapEmptyKey,false)
               && Object.entries(resultKeys).some(([kind,key])=>!results[kind] || GM_getValue(key+':checkpoint',null))) {
-            void runGalleryCollection();
-          } else draw();
+            return runGalleryCollection();
+          }
+          draw();
+          return activity.complete && !GM_getValue(recapEmptyKey,false);
         },
+        cached:()=>activity.complete && Object.values(results).every(Boolean),
         top:()=>ranks?.slice(0,5) ?? [],
         total:()=>ranks?.reduce((sum,row)=>sum+row.count,0) ?? 0,
         label:()=>galleryModes[mode],
       };
     }
 
-    async function showRecap() {
+    function savedRecap(year) {
+      const entries = readStored(year.months);
+      const through = [...entries.values()].at(-1)?.through;
+      const savedYear = GM_getValue(galleryResultKey+':calendar','') === through ||
+        [galleryResultKey,galleryCommentResultKey].some(key=>GM_getValue(key,null)?.through === through ||
+          GM_getValue(key+':checkpoint',null));
+      if (!through || through >= year.today || (!savedYear && through.slice(0,7) !== year.today.slice(0,7))) {
+        return {...periodData(year,entries),period:year};
+      }
+      const months = new Map([...year.months].filter(([month])=>month <= through.slice(0,7)));
+      months.set(through.slice(0,7),through);
+      const period = {...year,months,end:Date.parse(through),today:through};
+      return {...periodData(period,entries),period};
+    }
+
+    async function showRecap({retry=false,publish,signal,resultOnly=false,refreshCalendar=false} = {}) {
       const dialog = makeGrassNode('dialog');
       dialog.className = 'recap-dialog';
       dialog.setAttribute('aria-label', '2026년 디시 리캡');
-      dialog.innerHTML = `<div class="recap-tools"><span class="save-error" role="status"></span><button type="button" class="poster-save" disabled>이미지 저장</button><button type="button" class="recap-close" aria-label="닫기" autofocus>×</button></div><div class="recap-body"></div>`;
+      dialog.innerHTML = `<div class="recap-tools"><span class="save-error" role="status"></span><button type="button" class="recap-refresh">갱신</button><button type="button" class="poster-save" disabled>이미지 저장</button><button type="button" class="recap-close" aria-label="닫기" autofocus>×</button></div><div class="recap-body"></div>`;
       const body = dialog.querySelector('.recap-body');
       const year = recapRange(true);
-      const data = periodData(year, readStored(year.months));
+      let data = savedRecap(year);
+      const renew = dialog.querySelector('.recap-refresh');
+      renew.hidden = !year.months.size;
       const save = dialog.querySelector('.poster-save');
       const errorMessage = dialog.querySelector('.save-error');
       save.disabled = !year.months.size || !data.complete;
@@ -11861,7 +12623,7 @@
         body.className = 'recap-empty';
         body.textContent = '2026년 1월 1일부터 볼 수 있습니다.';
       } else if (data.complete) {
-        fillRecap(body, year, data);
+        fillRecap(body, data.period, data);
       } else {
         body.className = 'recap-empty';
       }
@@ -11873,30 +12635,121 @@
             event.clientY < box.top || event.clientY > box.bottom) dialog.close();
       });
       dialog.addEventListener('close', () => {
+        if (dialog.getAttribute('aria-busy') === 'true') controller?.abort();
         dialog.remove();
         if (!openRecap.disabled) openRecap.focus();
       }, {once:true});
-      const galleries = year.months.size ? createGalleryCard(dialog,year,data) : null;
+      const galleries = year.months.size ? createGalleryCard(dialog,year,data,publish) : null;
       root.append(dialog);
       dialog.showModal();
       if (!year.months.size) return;
-      dialog.setAttribute('aria-busy', 'true');
-      await refreshActivity(true);
-      if (!dialog.open) return;
-      dialog.setAttribute('aria-busy', 'false');
-      const updated = periodData(year, readStored(year.months));
-      if (updated.complete && (!data.complete || updated.dates.size !== data.dates.size ||
-          [...updated.dates].some(([date, day]) => {
-            const previous = data.dates.get(date);
-            return day.posts !== previous?.posts || day.comments !== previous?.comments;
-          }))) {
-        body.className = 'recap-body';
-        body.replaceChildren();
-        fillRecap(body, year, updated);
-        if (!save.hasAttribute('aria-busy')) save.disabled = false;
+      const restart = dialog.querySelector('.gallery-restart');
+      const calendarStatus = makeGrassNode('p');
+      calendarStatus.className = 'gallery-calendar-status';
+      calendarStatus.setAttribute('role','status');
+      calendarStatus.hidden = true;
+      dialog.querySelector('.gallery-toolbar').after(calendarStatus);
+
+      function updatePoster(updated) {
+        if (updated.complete && (!data.complete || updated.period.today !== data.period.today || updated.dates.size !== data.dates.size ||
+            [...updated.dates].some(([date,day])=>{
+              const previous = data.dates.get(date);
+              return day.posts !== previous?.posts || day.comments !== previous?.comments;
+            }))) {
+          body.className = 'recap-body';
+          body.replaceChildren();
+          fillRecap(body,updated.period,updated);
+          if (!save.hasAttribute('aria-busy')) save.disabled = false;
+        }
+        data = updated;
       }
-      if (!message.hidden) body.prepend(makeGrassNode('p', message.textContent));
-      galleries.ready(updated);
+      async function refreshAndCollect(retry,force=false) {
+        if (renew.disabled) return;
+        renew.disabled = true;
+        restart.hidden = true;
+        const needsCalendar = force || !data.complete || GM_getValue(recapPendingKey,false)==='calendar';
+        GM_setValue(recapPendingKey,needsCalendar ? 'calendar' : true);
+        galleries.reset();
+        try {
+          let updated = data;
+          if (needsCalendar) {
+            dialog.setAttribute('aria-busy','true');
+            calendarStatus.hidden = false;
+            calendarStatus.textContent = '활동 달력 갱신 중';
+            const refreshed = await refreshActivity(year,retry,month=>{
+              publish?.({phase:'calendar',month:Number(month.slice(5))});
+              calendarStatus.textContent = Number(month.slice(5)) + '월 활동 달력 갱신 중';
+            });
+            if (!dialog.open) return;
+            if (!refreshed) {
+              calendarStatus.textContent = message.hidden ? '활동 달력 갱신이 중단됐습니다.' : message.textContent;
+              return;
+            }
+            updated = savedRecap(year);
+            GM_setValue(recapPendingKey,true);
+            publish?.({phase:'starting',refreshCalendar:false,calendarReady:true,month:null});
+          } else if (retry) GM_setValue(recapEmptyKey,false);
+          dialog.setAttribute('aria-busy','false');
+          calendarStatus.hidden = true;
+          updatePoster(updated);
+          if (signal?.aborted) return false;
+          const complete = await galleries.ready(updated);
+          if (complete) GM_deleteValue(recapPendingKey);
+          return complete;
+        } finally {
+          dialog.setAttribute('aria-busy','false');
+          renew.disabled = false;
+          restart.hidden = !GM_getValue(recapPendingKey,false);
+        }
+      }
+
+      const interrupted = GM_getValue(recapPendingKey,false) || GM_getValue(recapEmptyKey,false)
+        || [galleryResultKey,galleryCommentResultKey].some(key=>GM_getValue(key+':checkpoint',null));
+      renew.addEventListener('click',()=>{
+        if (background) background.start(true,true);
+        else void refreshAndCollect(true,true);
+      });
+      if (publish) {
+        signal.addEventListener('abort',()=>{controller?.abort();galleries.cancel()},{once:true});
+        return refreshAndCollect(retry,refreshCalendar);
+      }
+      if (background) {
+        let lastPhase, lastReady;
+        const unwatch = background.watch(job=>{
+          if (!job || !dialog.open) return;
+          renew.disabled = background.live(job);
+          const calendar = job.phase==='calendar';
+          calendarStatus.hidden = !calendar;
+          calendarStatus.textContent = job.month ? job.month+'월 활동 달력 갱신 중' : '활동 달력 갱신 중';
+          dialog.setAttribute('aria-busy',String(calendar));
+          restart.hidden = job.phase!=='paused';
+          let updated;
+          if (!calendar && (job.phase!==lastPhase || job.ready!==lastReady)) {
+            updated = savedRecap(year);
+            if (updated.complete) updatePoster(updated);
+          }
+          lastPhase = job.phase;
+          lastReady = job.ready;
+          galleries.reflect(job,updated);
+        });
+        dialog.addEventListener('close',unwatch,{once:true});
+        restart.addEventListener('click',()=>background.start(true));
+        if (lastPhase==='paused' || (!['starting','calendar','collecting'].includes(lastPhase) && interrupted)) {
+          restart.hidden = false;
+        } else if (!resultOnly && !galleries.cached()) background.start(false);
+        return;
+      }
+      restart.addEventListener('click',()=>{
+        if (!restart.hidden) void refreshAndCollect(true);
+      });
+      if (!interrupted && galleries.cached()) {
+        dialog.setAttribute('aria-busy','false');
+        return;
+      }
+      if (interrupted) {
+        dialog.setAttribute('aria-busy','false');
+        restart.hidden = false;
+      } else await refreshAndCollect(false);
     }
 
     function fillRecap(body, period, {dates, posts, comments, totals}) {
@@ -12196,24 +13049,21 @@
       const bytes = await navigator.locks.request(recapLock, async () => {
         if (GM_getValue(recapEmptyKey,false)) throw new EmptyRecapResponse('갤로그 응답이 비어 있습니다.');
         await waitForRecapRequest();
-        try {
-          return await new Promise((resolve, reject) => {
-            const failed = () => reject(Error('프로필 사진을 불러오지 못했습니다.'));
-            GM_xmlhttpRequest({
-              method:'GET', url:url.href, responseType:'arraybuffer', anonymous:true, timeout:15000,
-              onload:response => {
-                if (response.status === 200 && response.response?.byteLength) resolve(response.response);
-                else {
-                  if (!response.response?.byteLength) GM_setValue(recapEmptyKey,true);
-                  failed();
-                }
-              },
-              onerror:failed, ontimeout:failed, onabort:failed,
-            });
+        return new Promise((resolve, reject) => {
+          const failed = () => reject(Error('프로필 사진을 불러오지 못했습니다.'));
+          GM_xmlhttpRequest({
+            method:'GET', url:url.href, responseType:'arraybuffer', anonymous:true, timeout:15000,
+            onload:response => {
+              if (response.status === 200 && response.response?.byteLength) resolve(response.response);
+              else {
+                if (!response.response?.byteLength) GM_setValue(recapEmptyKey,true);
+                failed();
+              }
+            },
+            onerror:failed, ontimeout:failed, onabort:failed,
           });
-        } finally {
-          GM_setValue('dcui:gallog-recap:last-request-at', Date.now());
-        }
+          GM_setValue('dcui:gallog-recap:last-request-at', recapClock());
+        });
       });
       const image = await createImageBitmap(new Blob([bytes]));
       try {
@@ -12313,7 +13163,7 @@
           const y = 1780+index*68;
           ctx.font = '700 25px "Malgun Gothic", sans-serif';
           ctx.fillStyle = '#142347';
-          const count = galleryCountText(row.count,index,galleryTotal);
+          const count = galleryCountText(row.count,galleryTotal);
           const maxLabel = 914-ctx.measureText(count).width;
           const chars = Array.from(row.label);
           while (chars.length && ctx.measureText(chars.join('')+'…').width>maxLabel) chars.pop();
@@ -12390,32 +13240,32 @@
 
     async function waitForRecapRequest() {
       const lastAt = Number(GM_getValue('dcui:gallog-recap:last-request-at', 0)) || 0;
-      const wait = Math.max(0, 1500 - (Date.now() - lastAt));
-      if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait));
+      const earliest = Math.min(lastAt,recapClock()) + 1300;
+      for (let wait = earliest-recapClock(); wait > 0; wait = earliest-recapClock()) {
+        await new Promise(resolve => window.setTimeout(resolve,Math.ceil(wait)));
+      }
     }
 
     async function fetchRecapText(url, signal, options = {}) {
       if (GM_getValue(recapEmptyKey,false)) throw new EmptyRecapResponse('갤로그 응답이 비어 있습니다.');
       await waitForRecapRequest();
       signal.throwIfAborted();
-      try {
-        const response = await fetch(url, {
-          ...options, credentials:'same-origin',cache:'no-store',redirect:'error',
-          signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),
-        });
-        const html = await response.text();
-        if (!html.trim()) {
-          GM_setValue(recapEmptyKey,true);
-          throw new EmptyRecapResponse('갤로그 응답이 비어 있습니다.');
-        }
-        if (!response.ok) throw Error('갤로그 응답을 읽지 못했습니다.');
-        const responseUrl = new URL(response.url);
-        if (responseUrl.origin !== url.origin || responseUrl.pathname.replace(/\/$/,'') !== url.pathname.replace(/\/$/,'')
-            || responseUrl.searchParams.get('p') !== url.searchParams.get('p')) throw Error('예상한 갤로그 응답이 아닙니다.');
-        return html;
-      } finally {
-        GM_setValue('dcui:gallog-recap:last-request-at', Date.now());
+      const pending = fetch(url, {
+        ...options, credentials:'same-origin',cache:'no-store',redirect:'error',
+        signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),
+      });
+      GM_setValue('dcui:gallog-recap:last-request-at', recapClock());
+      const response = await pending;
+      const html = await response.text();
+      if (!html.trim()) {
+        GM_setValue(recapEmptyKey,true);
+        throw new EmptyRecapResponse('갤로그 응답이 비어 있습니다.');
       }
+      if (!response.ok) throw Error('갤로그 응답을 읽지 못했습니다.');
+      const responseUrl = new URL(response.url);
+      if (responseUrl.origin !== url.origin || responseUrl.pathname.replace(/\/$/,'') !== url.pathname.replace(/\/$/,'')
+          || responseUrl.searchParams.get('p') !== url.searchParams.get('p')) throw Error('예상한 갤로그 응답이 아닙니다.');
+      return html;
     }
 
     async function fetchRecapMonth(url, accountId, month, signal) {
@@ -12513,7 +13363,7 @@
     section.querySelector('.image-save').addEventListener('click', () => downloadGrassImage(section, range.today));
 
     const openRecap = section.querySelector('.recap-open');
-    openRecap.addEventListener('click', showRecap);
+    openRecap.addEventListener('click', ()=>showRecap());
 
     function readStored(months) {
       const entries = new Map();
@@ -12531,7 +13381,7 @@
       renderGrass(chart, summary, range, stored);
     }
     refresh.addEventListener('click', () => refreshActivity(false, true));
-    async function refreshActivity(annual, retry = false) {
+    async function refreshActivity(annualRange, retry = false, onMonth) {
       if (controller || !document.getElementById('btn_gallog_conf')) return;
       controller = new AbortController();
       message.hidden = true;
@@ -12542,16 +13392,17 @@
         const csrf = recapCsrf();
         const signal = controller.signal;
         if (!navigator.locks?.request) throw Error('갤로그 갱신을 사용할 수 없는 브라우저입니다.');
-        await navigator.locks.request(recapLock, {signal}, async () => {
+        return await navigator.locks.request(recapLock, {signal}, async () => {
           if (retry) GM_setValue(recapEmptyKey,false);
           stored = readStored(range.months);
           let incomplete = false;
           const currentMonth = range.today.slice(0, 7);
-          const requested = annual ? recapRange(true) : range;
+          const requested = annualRange || range;
           const entries = readStored(requested.months);
           for (const [month, through] of [...requested.months].reverse()) {
             const saved = entries.get(month);
-            if (month !== currentMonth && saved?.through >= through && saved.checkedOn > through) continue;
+            if (!annualRange && month !== currentMonth && saved?.through >= through && saved.checkedOn > through) continue;
+            onMonth?.(month);
             const [y, m] = month.split('-').map(Number);
             const url = new URL('/' + accountId + '/ajax/calendar_ajax/get_history', location.origin);
             url.search = new URLSearchParams({ci_t:csrf,y,m,o:0});
@@ -12559,21 +13410,29 @@
             try {
               daily = await fetchRecapMonth(url, accountId, month, signal);
             } catch (error) {
-              if (!(error instanceof RecapMonthError)) throw error;
+              if (annualRange || !(error instanceof RecapMonthError)) throw error;
               incomplete = true;
               console.warn('DC UI 갤로그', month, error);
               continue;
             }
             signal.throwIfAborted();
             const value = {month, through, checkedOn:range.today, daily:daily.filter(day => day.date <= through)};
-            GM_setValue(storageKey(month), value);
-            stored.set(month, value);
-            update();
+            if (!annualRange) GM_setValue(storageKey(month), value);
+            entries.set(month,value);
+            if (!annualRange && range.months.has(month)) stored.set(month, value);
+            if (!annualRange) update();
           }
           if (incomplete) {
             message.textContent = '일부 활동을 불러오지 못했습니다.';
             message.hidden = false;
+            return;
           }
+          if (annualRange) {
+            for (const [month,value] of entries) GM_setValue(storageKey(month),value);
+            GM_setValue(galleryResultKey+':calendar',annualRange.today);
+            stored = readStored(range.months);
+          }
+          return entries;
         });
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -12587,8 +13446,32 @@
       }
     }
     window.addEventListener('pagehide', () => controller?.abort());
-    stored = readStored(range.months);
-    update();
+    function reloadGrass() {
+      range = recapRange();
+      stored = readStored(range.months);
+      update();
+    }
+    if (background && !background.worker) {
+      let lastCalendarJob;
+      background.watch(job=>{
+        if (!job?.calendarReady || job.id===lastCalendarJob) return;
+        lastCalendarJob = job.id;
+        if (stored) reloadGrass();
+      });
+    }
+    reloadGrass();
+    if (background?.worker) {
+      void background.run((retry,publish,signal,refreshCalendar)=>showRecap({retry,publish,signal,refreshCalendar}));
+      return;
+    }
+    const openResult = ()=>{
+      if (!root.querySelector('.recap-dialog')) void showRecap({resultOnly:true});
+    };
+    mountRecapProgress(background,openResult);
+    if (location.hash==='#dcui-result') {
+      history.replaceState(history.state,'',location.pathname+location.search);
+      openResult();
+    }
   }
 
   function releaseEarlyShield() {
