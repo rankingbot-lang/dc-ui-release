@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.2.5
+// @version      2.2.6
 // @description  디시인사이드 전반적인 UI 변경, 단축키, 개념글 알림, 광고 숨김, 디시 리캡, 차단 닉네임 숨김
 // @author       rankingbot
 // @license      MIT
@@ -31,7 +31,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.2.5";
+  const SCRIPT_VERSION = "2.2.6";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const ALARM_COLLAPSED_KEY = "dcui:alarm-collapsed";
@@ -10787,23 +10787,35 @@
   const IdentifierSearchController = Object.freeze({
     mount(context) {
       if (document.getElementById("dcui-identifier-search-style")) return;
-      const listUrl = new URL(context.urls.list);
-      const galleryId = listUrl.searchParams.get("id");
-      if (!galleryId) return;
-      const galleryPath = listUrl.pathname;
+      const current = {
+        path: new URL(context.urls.list).pathname,
+        galleryId: context.galleryId,
+        galleryName: cleanText(DcAdapter.galleryTitle()?.textContent) || context.galleryId,
+      };
+      const galleryKey = ({ path, galleryId }) => path + "?" + galleryId;
+      const galleryFromUrl = (raw, name) => {
+        let url;
+        try { url = new URL(raw, location.origin); } catch { return null; }
+        if (url.origin !== location.origin) return null;
+        const board = PageContext.fromLocation(new URL(galleryBoardHref(url.href)));
+        if (!board || !url.searchParams.has("id") && PAGE_RE.test(url.pathname)
+          || !/^[\w-]+$/.test(board.galleryId)) return null;
+        return { path: new URL(board.urls.list).pathname, galleryId: board.galleryId, galleryName: name || board.galleryId };
+      };
       const historyIndexKey = "dcui:writer-search-index-v1";
       const identityLabel = (name, value) => name && name !== value ? `${name} (${value})` : value;
-      const searchKey = (identity) => `dcui:writer-search-v1:${JSON.stringify([
-        galleryPath, galleryId, identity.kind, identity.value,
+      const searchKey = (identity, gallery) => `dcui:writer-search-v1:${JSON.stringify([
+        gallery.path, gallery.galleryId, identity.kind, identity.value,
       ])}`;
       const readIndex = () => {
         const index = GM_getValue(historyIndexKey, []);
-        return Array.isArray(index) ? index.filter((entry) => entry && typeof entry.key === "string") : [];
+        return Array.isArray(index) ? index.filter(entry => entry && entry.value
+          && (entry.kind === "uid" || entry.kind === "ip") && /^[\w-]+$/.test(entry.galleryId)
+          && PAGE_RE.test(entry.path) && entry.path.endsWith("/lists/")
+          && entry.key === searchKey(entry, entry)) : [];
       };
-      const galleryHistory = () => readIndex().filter((entry) =>
-        entry.path === galleryPath && entry.galleryId === galleryId);
-      const readSearch = (identity) => {
-        const saved = GM_getValue(searchKey(identity), null);
+      const readSearch = (key) => {
+        const saved = GM_getValue(key, null);
         return saved && Number.isSafeInteger(saved.nextPage) && saved.nextPage >= 1
           && Array.isArray(saved.posts) ? saved : null;
       };
@@ -10812,17 +10824,20 @@
         if (!historyButton) return;
         renderHistory();
       };
-      const saveSearch = (identity, session) => {
-        const key = searchKey(identity);
+      const saveSearch = (identity, session, gallery, key) => {
         GM_setValue(key, { nextPage: session.nextPage, exhausted: session.exhausted,
           newestPostNo: session.newestPostNo, refreshState: session.refreshState, posts: session.posts });
         const index = readIndex();
-        const entries = [{ key, path: galleryPath, galleryId, kind: identity.kind,
+        const entries = [{ key, path: gallery.path, galleryId: gallery.galleryId, galleryName: gallery.galleryName, kind: identity.kind,
           value: identity.value, name: identity.name, count: session.posts.length,
           lastPage: session.nextPage - 1, updatedAt: Date.now() },
           ...index.filter((entry) => entry.key !== key)];
-        for (const old of entries.slice(50)) GM_deleteValue(old.key);
-        GM_setValue(historyIndexKey, entries.slice(0, 50));
+        if (entries.length > 50 && !entries[50].archived) {
+          const old = entries[50];
+          GM_deleteValue(old.key);
+          entries[50] = { ...old, archived: true };
+        }
+        GM_setValue(historyIndexKey, entries);
         syncHistoryCard();
       };
       const style = document.createElement("style");
@@ -10928,17 +10943,29 @@
           margin-bottom: 0; border-bottom: 0; }
         #dcui-sidebar .dcui-search-history-collapsed > .dcui-side-title { border-bottom: 0; }
         #dcui-sidebar .dcui-search-history-body[hidden] { display: none !important; }
-        #dcui-sidebar .dcui-author-search-form { display: flex; gap: 5px; margin: 0; padding: 8px;
-          border-bottom: 1px solid var(--dcui-color-border); }
-        #dcui-sidebar .dcui-author-search-form input { flex: 1; min-width: 0; height: 28px;
-          padding: 0 6px; border: 1px solid var(--dcui-color-border-strong);
-          background: var(--dcui-color-surface); color: var(--dcui-color-text-strong);
-          font: 11px var(--dcui-font); }
-        #dcui-sidebar .dcui-author-search-form input::placeholder { color: var(--dcui-color-muted); }
-        #dcui-sidebar .dcui-author-search-form button { flex: none; height: 28px; padding: 0 8px;
-          border: 1px solid var(--dcui-color-border-strong); background: var(--dcui-color-surface-muted);
-          color: var(--dcui-color-text-strong); font: 11px var(--dcui-font); cursor: pointer; }
-        #dcui-sidebar .dcui-author-search-form button:hover { color: var(--dcui-color-link); }
+        :is(#dcui-sidebar, #dcui-identifier-search) .dcui-author-search-form {
+          display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; margin: 0;
+          padding: 8px; border-bottom: 1px solid var(--dcui-color-border); }
+        :is(#dcui-sidebar, #dcui-identifier-search) .dcui-author-search-form :is(input,select,button) {
+          box-sizing: border-box; min-width: 0; width: 100%; height: 28px; padding: 0 6px;
+          border: 1px solid var(--dcui-color-border-strong); background: var(--dcui-color-surface);
+          color: var(--dcui-color-text-strong); font: 11px var(--dcui-font); }
+        :is(#dcui-sidebar, #dcui-identifier-search) .dcui-author-search-form :is(select,.dcui-gallery-url) {
+          grid-column: 1 / -1; }
+        :is(#dcui-sidebar, #dcui-identifier-search) .dcui-author-search-form button {
+          cursor: pointer; padding: 0 10px; background: var(--dcui-color-surface-muted); }
+        :is(#dcui-sidebar, #dcui-identifier-search) .dcui-author-search-form button:hover { color: var(--dcui-color-link); }
+        :is(#dcui-sidebar, #dcui-identifier-search) .dcui-author-search-form [hidden] { display: none !important; }
+        #dcui-identifier-search .dcui-author-search-form { flex: none; padding: 10px 20px; }
+        #dcui-identifier-search .dcui-author-search-form :is(input,select,button) {
+          height: 32px; font-size: 12px; border-radius: 4px; }
+        @media (min-width: 540px) {
+          #dcui-identifier-search .dcui-author-search-form { grid-template-columns: 40% 1fr auto; }
+          #dcui-identifier-search .dcui-author-search-form select { grid-column: auto; }
+          #dcui-identifier-search .dcui-author-search-form .dcui-gallery-url { grid-row: 2; }
+        }
+        #dcui-sidebar .dcui-history-gallery { color: var(--dcui-color-link); font-size: 11px; }
+        #dcui-sidebar .dcui-history-entry > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         #dcui-sidebar .dcui-author-search-form:has(+ .dcui-history-list[hidden]) { border-bottom: 0; }
         #dcui-sidebar .dcui-history-list[hidden] { display: none !important; }
         #dcui-sidebar .dcui-history-list { max-height: 360px; overflow-y: auto;
@@ -10970,11 +10997,74 @@
         active.root.remove();
         active = null;
       };
+      const searchForm = `<form class="dcui-author-search-form">
+        <select aria-label="검색할 갤러리"></select>
+        <input type="text" aria-label="식별코드 또는 IP" placeholder="식별코드·IP" autocomplete="off" required>
+        <button type="submit">검색</button>
+        <input class="dcui-gallery-url" type="url" aria-label="갤러리 주소" placeholder="갤러리 주소 붙여넣기" hidden disabled>
+        <datalist></datalist></form>`;
+      const bindSearch = (form, initial, value = "") => {
+        const select = form.querySelector("select");
+        const input = form.querySelector("input");
+        const url = form.querySelector(".dcui-gallery-url");
+        const suggestions = form.querySelector("datalist");
+        suggestions.id = form.closest("#dcui-sidebar") ? "dcui-sidebar-authors" : "dcui-dialog-authors";
+        input.setAttribute("list", suggestions.id);
+        input.value = value;
+        const galleries = new Map();
+        const update = () => {
+          const previous = select.value || galleryKey(initial);
+          const entries = readIndex();
+          galleries.clear();
+          const add = gallery => {
+            if (!gallery || galleries.has(galleryKey(gallery))) return;
+            galleries.set(galleryKey(gallery), gallery);
+          };
+          add(current);
+          const strip = document.getElementById("dcui-gallery-strip")?.__dcuiGalleryData;
+          for (const link of [...(strip?.favoriteLinks || []), ...(strip?.recentLinks || [])])
+            add(galleryFromUrl(link.href, link.name));
+          for (const entry of entries) add(entry);
+          add(initial);
+          select.replaceChildren();
+          for (const [key, gallery] of galleries) {
+            const label = gallery.galleryName || gallery.galleryId;
+            select.add(new Option(gallery === current ? "현재 · " + label : label, key));
+          }
+          select.add(new Option("갤러리 주소 입력…", "url"));
+          if (previous === "url" || galleries.has(previous)) select.value = previous;
+          suggestions.replaceChildren(...[...new Set(entries.map(entry => entry.value))].map(code => new Option(code, code)));
+        };
+        update();
+        select.addEventListener("change", () => {
+          url.hidden = url.disabled = select.value !== "url";
+          url.required = !url.disabled;
+          if (!url.disabled) url.focus();
+        });
+        url.addEventListener("input", () => url.setCustomValidity(""));
+        form.addEventListener("submit", event => {
+          event.preventDefault();
+          const value = input.value.trim();
+          if (!value) return;
+          const gallery = select.value === "url" ? galleryFromUrl(url.value.trim()) : galleries.get(select.value);
+          if (!gallery) {
+            url.setCustomValidity("디시인사이드 갤러리 주소를 입력하세요.");
+            url.reportValidity();
+            return;
+          }
+          const isIp = /^(?:\d{1,3}\.){1,3}\d{1,3}$/.test(value)
+            || (value.includes(":") && /^[\da-f:]+$/i.test(value));
+          open({ kind: isIp ? "ip" : "uid", value, name: value }, true, gallery);
+        });
+        return update;
+      };
+      let updateSidebar;
       const renderHistory = () => {
         const list = historyButton?.closest(".dcui-search-history-card")?.querySelector(".dcui-history-list");
         if (!list) return;
         list.replaceChildren();
-        const entries = galleryHistory();
+        const entries = readIndex();
+        updateSidebar?.();
         list.hidden = !entries.length;
         for (const entry of entries) {
           const item = document.createElement("li");
@@ -10985,9 +11075,23 @@
           title.textContent = identityLabel(entry.name, entry.value);
           const detail = document.createElement("small");
           detail.textContent = `${entry.kind === "ip" ? "IP" : "식별코드"} · ${entry.lastPage || 0}페이지 · ${entry.count || 0}건`;
-          button.append(title, detail);
-          button.addEventListener("click", () => open({ kind: entry.kind, value: entry.value,
-            name: entry.name || entry.value }));
+          const gallery = document.createElement("span");
+          gallery.className = "dcui-history-gallery";
+          gallery.textContent = entry.galleryName || entry.galleryId;
+          if (entry.archived) detail.textContent = entry.kind === "ip" ? "IP" : "식별코드";
+          button.append(title, gallery, detail);
+          button.title = `${title.textContent} · ${gallery.textContent}`;
+          button.addEventListener("click", () => {
+            const form = list.previousElementSibling;
+            form.querySelector("input").value = entry.value;
+            {
+              const select = form.querySelector("select");
+              select.value = galleryKey(entry);
+              select.dispatchEvent(new Event("change"));
+            }
+            if (entry.archived) form.querySelector("input").focus();
+            else open({ kind: entry.kind, value: entry.value, name: entry.name || entry.value }, false, entry);
+          });
           const remove = document.createElement("button");
           remove.type = "button";
           remove.className = "dcui-history-delete";
@@ -11002,20 +11106,25 @@
           list.appendChild(item);
         }
       };
-      const open = (identity, refreshRequested = false) => {
+      const open = (identity, refreshRequested = false, gallery = current) => {
+        const { path: galleryPath, galleryId } = gallery;
+        const listUrl = new URL(galleryPath, location.origin);
+        listUrl.searchParams.set("id", galleryId);
+        const key = searchKey(identity, gallery);
         close();
-        const running = runningSearches.get(searchKey(identity));
+        const running = runningSearches.get(key);
         if (running) {
           active = running;
           document.body.appendChild(running.root);
           running.root.querySelector(".dcui-identifier-close").focus();
           return;
         }
-        const saved = readSearch(identity);
+        const saved = readSearch(key);
         const root = document.createElement("div");
         root.id = "dcui-identifier-search";
         root.innerHTML = `<section class="dcui-identifier-panel" role="dialog" aria-modal="true" aria-labelledby="dcui-identifier-title">
           <div class="dcui-identifier-head"><div class="dcui-identifier-heading"><h2 id="dcui-identifier-title">식별코드 검색</h2><span class="dcui-identifier-target"></span></div><button type="button" class="dcui-identifier-close" aria-label="닫기">×</button></div>
+          ${searchForm}
           <div class="dcui-identifier-filter"><input type="search" aria-label="찾은 글 제목 검색" placeholder="찾은 글 제목 검색" autocomplete="off">
             <div class="dcui-identifier-sort"><button type="button" class="dcui-identifier-sort-trigger"
               aria-label="검색 결과 정렬: 최신순" aria-haspopup="menu" aria-expanded="false" aria-controls="dcui-identifier-sort-menu">최신순</button>
@@ -11036,6 +11145,7 @@
         </section>`;
         root.querySelector("#dcui-identifier-title").textContent = identity.kind === "ip" ? "IP 검색" : "식별코드 검색";
         root.querySelector(".dcui-identifier-target").textContent = identityLabel(identity.name, identity.value);
+        bindSearch(root.querySelector(".dcui-author-search-form"), gallery, identity.value);
         const status = root.querySelector(".dcui-identifier-status");
         const results = root.querySelector(".dcui-identifier-results");
         const titleFilter = root.querySelector(".dcui-identifier-filter input");
@@ -11293,7 +11403,7 @@
             recommendations: row.querySelector(".gall_recommend")?.textContent.trim() || "0" };
         };
         const persist = () => {
-          try { saveSearch(identity, session); } catch (error) {
+          try { saveSearch(identity, session, gallery, key); } catch (error) {
             console.warn("[DC UI] 작성자 검색 기록 저장 실패:", error);
           }
         };
@@ -11305,7 +11415,7 @@
           if (session.running || session.controller.signal.aborted) return;
           AutomatedRequestCoordinator.resetLifecycle();
           session.running = true;
-          runningSearches.set(searchKey(identity), session);
+          runningSearches.set(key, session);
           const runController = new AbortController();
           session.runController = runController;
           stopButton.hidden = false;
@@ -11366,7 +11476,7 @@
                 : `검색 중단 · ${error.name === "AbortError" ? "요청 취소" : error.message}`;
           } finally {
             session.running = false;
-            if (runningSearches.get(searchKey(identity)) === session) runningSearches.delete(searchKey(identity));
+            if (runningSearches.get(key) === session) runningSearches.delete(key);
             if (session.runController === runController) session.runController = null;
             if (active === session) {
               stopButton.hidden = true;
@@ -11384,7 +11494,7 @@
           if (session.running || session.exhausted || session.controller.signal.aborted) return;
           AutomatedRequestCoordinator.resetLifecycle();
           session.running = true;
-          runningSearches.set(searchKey(identity), session);
+          runningSearches.set(key, session);
           const runController = new AbortController();
           session.runController = runController;
           stopButton.hidden = false;
@@ -11441,7 +11551,7 @@
               empty.textContent = runController.signal.aborted ? "검색 결과 없음" : "검색 중단";
           } finally {
             session.running = false;
-            if (runningSearches.get(searchKey(identity)) === session) runningSearches.delete(searchKey(identity));
+            if (runningSearches.get(key) === session) runningSearches.delete(key);
             if (session.runController === runController) session.runController = null;
             if (active === session) {
               stopButton.hidden = true;
@@ -11515,7 +11625,7 @@
         card.innerHTML = `<div class="dcui-side-title"><strong>작성자 검색</strong>
           <button type="button" class="dcui-gallery-settings-toggle dcui-search-history-toggle" aria-controls="dcui-search-history-body">보이기</button></div>
           <div class="dcui-search-history-body" id="dcui-search-history-body">
-            <form class="dcui-author-search-form"><input type="text" aria-label="식별코드 또는 IP" placeholder="식별코드·IP" autocomplete="off" required><button type="submit">검색</button></form>
+            ${searchForm}
             <ul class="dcui-history-list"></ul></div>`;
         (sidebar.querySelector(".dcui-gallery-settings") || sidebar.querySelector(".dcui-hotkeys"))?.after(card);
         historyButton = card.querySelector(".dcui-search-history-toggle");
@@ -11529,16 +11639,13 @@
         syncVisibility(true);
         historyButton.addEventListener("click", () => {
           const collapsed = !card.classList.contains("dcui-search-history-collapsed");
+          if (!collapsed) syncHistoryCard();
           syncVisibility(collapsed);
         });
-        card.querySelector(".dcui-author-search-form").addEventListener("submit", (event) => {
-          event.preventDefault();
-          const value = event.currentTarget.querySelector("input").value.trim();
-          if (!value) return;
-          const isIp = /^(?:\d{1,3}\.){1,3}\d{1,3}$/.test(value)
-            || (value.includes(":") && /^[\da-f:]+$/i.test(value));
-          open({ kind: isIp ? "ip" : "uid", value, name: value }, true);
-        });
+        updateSidebar = bindSearch(card.querySelector(".dcui-author-search-form"), current);
+        document.addEventListener("dcui:favorites-updated", updateSidebar);
+        if (typeof GM_addValueChangeListener === "function")
+          GM_addValueChangeListener(historyIndexKey, (_key, _old, _next, remote) => { if (remote) syncHistoryCard(); });
         syncHistoryCard();
       }
       document.addEventListener("click", (event) => {
