@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.2.7
+// @version      2.2.8
 // @description  디시인사이드 전반적인 UI 변경, 단축키, 개념글 알림, 광고 숨김, 디시 리캡, 차단 닉네임 숨김
 // @author       rankingbot
 // @license      MIT
@@ -32,7 +32,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.2.7";
+  const SCRIPT_VERSION = "2.2.8";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const ALARM_COLLAPSED_KEY = "dcui:alarm-collapsed";
@@ -1730,10 +1730,10 @@
           border-color: #3c3c3c;
           box-shadow: inset 0 -1px 0 #191919;
         }
-        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table .dcui-title-line > a:not(.reply_numbox) {
+        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table :is(.dcui-title-line, .gall_tit) > a:not(.reply_numbox) {
           color: #afafaf;
         }
-        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table .dcui-title-line > a:not(.reply_numbox):visited {
+        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table :is(.dcui-title-line, .gall_tit) > a:not(.reply_numbox):visited {
           color: #666;
         }
         html.dcui-enabled:has(#css-darkmode) .dcui-article-body :is(.writing_view_box, .write_div),
@@ -3229,13 +3229,38 @@
       stack.prepend(row);
       stack.style.display = "block";
       for (const old of [...stack.querySelectorAll(":scope > .one_noticewrap")].slice(3)) old.remove();
-      const dismiss = () => {
-        window.clearTimeout(timer);
-        row.remove();
+      this.animateNotice(row, close, () => {
         if (!stack.querySelector(".one_noticewrap")) stack.style.display = "none";
+      });
+    },
+
+    animateNotice(row, close, onDismiss) {
+      const fadeIn = 1000;
+      const hold = 10000;
+      const fadeOut = 300;
+      const duration = fadeIn + hold + fadeOut;
+      const animation = row.animate([
+        { opacity: 0, easing: "ease-out" },
+        { opacity: 1, offset: fadeIn / duration },
+        { opacity: 1, offset: (fadeIn + hold) / duration, easing: "ease-in" },
+        { opacity: 0 },
+      ], { duration, fill: "both" });
+      const pause = () => {
+        animation.pause();
+        animation.currentTime = Math.max(fadeIn, Math.min(animation.currentTime, fadeIn + hold));
       };
-      const timer = window.setTimeout(dismiss, 5000);
+      row.addEventListener("mouseenter", pause);
+      row.addEventListener("mouseleave", () => animation.play());
+      if (row.matches(":hover")) pause();
+      const dismiss = () => {
+        animation.onfinish = null;
+        animation.cancel();
+        row.remove();
+        onDismiss();
+      };
+      animation.onfinish = dismiss;
       close.addEventListener("click", dismiss);
+      return dismiss;
     },
 
     showLayerNotice(stack, list, row, close) {
@@ -3277,14 +3302,10 @@
         this.layers.set(list, { notices, sync });
       }
       const { notices, sync } = this.layers.get(list);
-      const dismiss = () => {
-        window.clearTimeout(timer);
+      const dismiss = this.animateNotice(row, close, () => {
         notices.delete(row);
-        row.remove();
         sync();
-      };
-      const timer = window.setTimeout(dismiss, 5000);
-      close.addEventListener("click", dismiss);
+      });
       const older = new Set([...list.children].filter(item => !notices.has(item)).map(nativeKey));
       notices.set(row, { dismiss, older });
       list.prepend(row);
@@ -3305,6 +3326,17 @@
         .alarm .dc-concept-alarm-toast {
           display: block; min-width: 0; width: 378px; max-width: calc(100% - 22px);
           overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .pop_wrap.type3.alarm_layer.dcui-has-concept:not(.single),
+        .alarmPopup.alarm:has(> .dcui-concept-notice):has(> .one_noticewrap ~ .one_noticewrap) {
+          border: solid #29367c !important; border-width: 2px 1px 1px !important;
+        }
+        .alarmPopup.alarm:has(> .dcui-concept-notice):has(> .one_noticewrap ~ .one_noticewrap) > .one_noticewrap {
+          border-width: 0 0 1px;
+        }
+        .alarm_layer.single.dcui-has-concept .alarm_layer_list > .dcui-concept-notice,
+        .alarmPopup.alarm > .dcui-concept-notice:only-of-type {
+          border: 2px solid #29367c !important;
         }
         .alarm_layer.dcui-has-concept .alarm_layer_list > li:nth-child(3) { display: flex; }
         .alarm_layer.dcui-has-concept { max-width: calc(100vw - 60px); }
@@ -4114,6 +4146,14 @@
       if (context.pageType === "list") {
         for (const shortcut of [previousShortcut, nextShortcut]) {
           shortcut?.addEventListener("click", (event) => {
+            const allPager = document.querySelector('html.dcui-enabled [data-dcui-search-scope="all"] > #kakao_search .bottom_paging_box');
+            if (allPager) {
+              event.preventDefault();
+              const current = Number(allPager.querySelector("em")?.textContent);
+              const wanted = current + (shortcut === nextShortcut ? 1 : -1);
+              [...allPager.querySelectorAll("a[href]")].find(a => Number(a.textContent.trim()) === wanted)?.click();
+              return;
+            }
             if (event.defaultPrevented || event.button !== 0
               || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             const targetHref = shortcut.getAttribute("href");
@@ -7964,6 +8004,132 @@
       if (pageContext.pageType === "list") this.alignSidebarToList();
     },
 
+    mountSearchTabs(article) {
+      if (pageContext.pageType !== "list" || !new URLSearchParams(location.search).get("s_keyword")) return;
+      const board = article.querySelector(":scope > .gall_listwrap");
+      const all = article.querySelector(":scope > #kakao_search");
+      if (!board || !all || article.querySelector(":scope > .dcui-search-tabs")) return;
+
+      all.querySelector("table.gall_list")?.classList.add("dcui-list-table");
+      const tabs = document.createElement("div");
+      tabs.className = "dcui-search-tabs";
+      tabs.setAttribute("role", "tablist");
+      tabs.setAttribute("aria-label", "검색 범위");
+      const panels = [board, all];
+      const select = index => {
+        article.dataset.dcuiSearchScope = index === 1 ? "all" : "board";
+        for (const [i, button] of [...tabs.children].entries()) {
+          button.setAttribute("aria-selected", String(i === index));
+          button.tabIndex = i === index ? 0 : -1;
+        }
+      };
+      panels.forEach((panel, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.id = "dcui-search-tab-" + index;
+        button.textContent = index ? "전체 검색" : "게시판 검색";
+        button.setAttribute("role", "tab");
+        if (!panel.id) panel.id = "dcui-board-search-results";
+        button.setAttribute("aria-controls", panel.id);
+        panel.setAttribute("role", "tabpanel");
+        panel.setAttribute("aria-labelledby", button.id);
+        button.addEventListener("click", () => select(index));
+        button.addEventListener("keydown", event => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const target = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - index;
+          select(target);
+          tabs.children[target].focus();
+        });
+        tabs.append(button);
+      });
+      board.before(tabs);
+      select(0);
+    },
+
+    mountRecentKeywords(wrap) {
+      const input = wrap?.querySelector('input[name="search_keyword"]');
+      if (!input || wrap.querySelector(".dcui-recent-keywords")) return;
+      const key = "dcui:recent-keywords-v1";
+      const read = () => {
+        const items = GM_getValue(key, []);
+        return Array.isArray(items) ? items.filter(item => typeof item === "string" && item) : [];
+      };
+      const panel = document.createElement("div");
+      panel.className = "dcui-recent-keywords";
+      panel.hidden = true;
+      wrap.append(panel);
+      input.autocomplete = "off";
+      const close = () => { panel.hidden = true; };
+      const remember = () => {
+        const term = input.value.trim();
+        if (!term || !document.documentElement.classList.contains("dcui-enabled")) return;
+        const items = read();
+        if (items[0] !== term) GM_setValue(key, [term, ...items.filter(item => item !== term)].slice(0, 20));
+        close();
+      };
+      const button = (label, action) => {
+        const node = document.createElement("button");
+        node.type = "button";
+        node.textContent = label;
+        node.addEventListener("click", action);
+        return node;
+      };
+      const render = () => {
+        const filter = input.value.trim().toLowerCase();
+        const items = read().filter(item => item.toLowerCase().includes(filter));
+        panel.replaceChildren();
+        panel.hidden = !items.length;
+        if (panel.hidden) return;
+        const header = document.createElement("div");
+        header.append("최근 검색어", button("전체 삭제", () => {
+          GM_deleteValue(key);
+          input.focus();
+          close();
+        }));
+        panel.append(header);
+        for (const term of items) {
+          const row = document.createElement("div");
+          const select = button(term, () => {
+            input.value = term;
+            input.focus();
+            close();
+          });
+          select.title = term;
+          const remove = button("×", () => {
+            GM_setValue(key, read().filter(item => item !== term));
+            input.focus();
+            render();
+          });
+          remove.setAttribute("aria-label", term + " 검색어 삭제");
+          row.append(select, remove);
+          panel.append(row);
+        }
+        panel.scrollTop = 0;
+      };
+      input.addEventListener("focus", render);
+      input.addEventListener("click", render);
+      input.addEventListener("input", render);
+      input.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) remember();
+      }, true);
+      wrap.querySelector(".bnt_search")?.addEventListener("click", remember, true);
+      input.form?.addEventListener("submit", remember, true);
+      wrap.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !panel.hidden) {
+          input.focus();
+          close();
+        }
+      });
+      wrap.addEventListener("focusout", event => {
+        if (event.relatedTarget !== input && !panel.contains(event.relatedTarget)) close();
+      });
+      panel.addEventListener("mousedown", event => {
+        if (event.target.closest("button")) event.preventDefault();
+      });
+    },
+
     mountBottomMenu() {
       const listArticle = DcAdapter.listRoot()?.closest("article");
       const paging = listArticle?.querySelector(":scope > .bottom_paging_wrap");
@@ -7993,6 +8159,7 @@
         searchTypeArea?.classList.add("dcui-control-frame");
         searchTypeArea?.querySelector(":scope > .inner")?.classList.add("dcui-control-addon");
         if (searchWrap && searchInput && searchType) searchWrap.append(searchInput, searchType);
+        this.mountRecentKeywords(searchWrap);
         menu.appendChild(searchForm);
       }
       const actions = document.createElement("div");
@@ -8020,6 +8187,7 @@
       }
       if (actions.childElementCount > 0) menu.appendChild(actions);
       paging.parentNode.insertBefore(menu, paging);
+      this.mountSearchTabs(listArticle);
       return menu;
     },
 
@@ -8196,7 +8364,7 @@
           gap: 4px;
           white-space: nowrap;
         }
-        html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox) {
+        html.dcui-enabled table.dcui-list-table :is(.dcui-title-line, .gall_tit) > a:not(.reply_numbox) {
           min-width: 0;
           overflow: hidden;
           text-overflow: ellipsis;
@@ -8226,10 +8394,10 @@
         html.dcui-enabled table.dcui-list-table .sch_cmt .reply_numbox {
           flex: none;
         }
-        html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox):visited {
+        html.dcui-enabled table.dcui-list-table :is(.dcui-title-line, .gall_tit) > a:not(.reply_numbox):visited {
           color: var(--dcui-color-faint);
         }
-        html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox):hover {
+        html.dcui-enabled table.dcui-list-table :is(.dcui-title-line, .gall_tit) > a:not(.reply_numbox):hover {
           color: var(--dcui-color-link);
           text-decoration: underline;
         }
@@ -9197,7 +9365,7 @@
           padding: 6px 6px 4px;
           text-align: left;
         }
-        html.dcui-enabled table.dcui-list-table .dcui-title-line > a:not(.reply_numbox) {
+        html.dcui-enabled table.dcui-list-table :is(.dcui-title-line, .gall_tit) > a:not(.reply_numbox) {
           color: var(--dcui-color-text-strong);
           font-size: 13px;
           line-height: 20px;
@@ -9322,6 +9490,100 @@
           width: auto !important;
           height: 28px;
           margin: 0;
+        }
+        html.dcui-enabled .dcui-fm-bottom-menu .buttom_search_wrap { position: relative; }
+        .dcui-search-tabs { display: none; }
+        html.dcui-enabled .dcui-search-tabs {
+          display: flex;
+          align-items: stretch;
+          border-bottom: 1px solid var(--dcui-color-border-strong);
+          margin-bottom: 6px;
+        }
+        html.dcui-enabled .dcui-search-tabs button {
+          display: block;
+          padding: 0 15px;
+          border: 0;
+          background: transparent;
+          color: var(--dcui-color-text-soft);
+          font: 12px/32px var(--dcui-font);
+          cursor: pointer;
+        }
+        html.dcui-enabled .dcui-search-tabs button:hover { background: var(--dcui-color-surface-hover); }
+        html.dcui-enabled .dcui-search-tabs button[aria-selected="true"] {
+          color: var(--dcui-color-nav-light);
+          box-shadow: inset 0 -2px var(--dcui-color-nav-light);
+          font-weight: bold;
+        }
+        html.dcui-enabled [data-dcui-search-scope="board"] > #kakao_search,
+        html.dcui-enabled [data-dcui-search-scope="all"] > :is(.gall_listwrap,.list_bottom_btnbox,.bottom_paging_wrap,.result_guide),
+        html.dcui-enabled [data-dcui-search-scope="all"] > .dcui-fm-bottom-menu .dcui-fm-bottom-actions,
+        html.dcui-enabled [data-dcui-search-scope] > #kakao_search :is(.list_result_tit, col:first-child, th:first-child, td.gall_num) {
+          display: none !important;
+        }
+        html.dcui-enabled [data-dcui-search-scope="all"] { display: flex; flex-direction: column; }
+        html.dcui-enabled [data-dcui-search-scope="all"] > .dcui-fm-bottom-menu {
+          order: 1;
+          margin-top: 8px;
+        }
+        html.dcui-enabled #kakao_search table.dcui-list-table { table-layout: fixed; }
+        html.dcui-enabled #kakao_search table.dcui-list-table col:last-child { width: 72px !important; }
+        html.dcui-enabled #kakao_search table.dcui-list-table :is(.gall_name, .gall_tit) {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        html.dcui-enabled #kakao_search table.dcui-list-table .gall_tit > a:not(.reply_numbox) {
+          display: inline-block;
+          line-height: inherit;
+          max-width: 100%;
+          vertical-align: middle;
+        }
+        .dcui-recent-keywords { display: none; }
+        html.dcui-enabled .dcui-recent-keywords:not([hidden]) {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          position: absolute;
+          z-index: 100;
+          bottom: 100%;
+          left: 0;
+          width: 100%;
+          max-height: min(230px, 40vh);
+          overflow: auto;
+          box-sizing: border-box;
+          background: var(--dcui-color-surface);
+          border: 1px solid var(--dcui-color-border-strong);
+          color: var(--dcui-color-text);
+          font: 12px/28px var(--dcui-font);
+        }
+        html.dcui-enabled .dcui-recent-keywords > div {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding-left: 8px;
+        }
+        html.dcui-enabled .dcui-recent-keywords > div:first-child {
+          grid-column: 1 / -1;
+          position: sticky;
+          top: 0;
+          background: var(--dcui-color-surface-muted);
+          font-weight: bold;
+        }
+        html.dcui-enabled .dcui-recent-keywords > div:hover { background: var(--dcui-color-surface-hover); }
+        html.dcui-enabled .dcui-recent-keywords button {
+          padding: 0 8px;
+          flex: none;
+          color: var(--dcui-color-text-soft);
+          font: 12px/28px var(--dcui-font);
+          white-space: nowrap;
+        }
+        html.dcui-enabled .dcui-recent-keywords button:first-child:not(:only-child) {
+          flex: 1;
+          min-width: 0;
+          padding: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          text-align: left;
+          color: var(--dcui-color-text);
         }
         html.dcui-enabled .dcui-fm-bottom-menu .bottom_array {
           box-sizing: border-box;
