@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.2.8
+// @version      2.2.9
 // @description  디시인사이드 전반적인 UI 변경, 단축키, 개념글 알림, 광고 숨김, 디시 리캡, 차단 닉네임 숨김
 // @author       rankingbot
 // @license      MIT
@@ -32,7 +32,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.2.8";
+  const SCRIPT_VERSION = "2.2.9";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const ALARM_COLLAPSED_KEY = "dcui:alarm-collapsed";
@@ -3216,6 +3216,7 @@
       link.className = "dc-concept-alarm-toast";
       link.href = post.url;
       link.textContent = `[개념글] ${post.title}`;
+      link.insertAdjacentHTML("afterbegin", '<span class="new" aria-hidden="true"><em class="sp_img icon_new"></em></span>');
       link.title = post.title;
       const close = document.createElement("button");
       close.type = "button";
@@ -3249,9 +3250,20 @@
         animation.pause();
         animation.currentTime = Math.max(fadeIn, Math.min(animation.currentTime, fadeIn + hold));
       };
-      row.addEventListener("mouseenter", pause);
-      row.addEventListener("mouseleave", () => animation.play());
-      if (row.matches(":hover")) pause();
+      let hovered = row.matches(":hover");
+      row.addEventListener("mouseenter", () => {
+        hovered = true;
+        pause();
+      });
+      row.addEventListener("mouseleave", () => {
+        hovered = false;
+        if (!row.matches(":focus-within")) animation.play();
+      });
+      row.addEventListener("focusin", pause);
+      row.addEventListener("focusout", event => {
+        if (!hovered && !row.contains(event.relatedTarget)) animation.play();
+      });
+      if (hovered) pause();
       const dismiss = () => {
         animation.onfinish = null;
         animation.cancel();
@@ -3987,11 +3999,13 @@
         if (records.some(record => list?.contains(record.target))) pending = false;
         else if (records.length) pending = Boolean(nativeLink?.querySelector(".icon_noti.new"));
         const count = list?.querySelectorAll(":scope > li:has(.new)").length || 0;
-        const value = pending ? "N" : count ? String(count) : "";
-        if (indicator.textContent === value) return;
+        const value = !pending && count ? String(count) : "";
+        if (indicator.textContent === value && indicator.classList.contains("icon_new") === pending) return;
         indicator.textContent = value;
+        indicator.classList.toggle("sp_img", pending);
+        indicator.classList.toggle("icon_new", pending);
         indicator.classList.toggle("dcui-has-native-alarm", Boolean(value));
-        if (value) {
+        if (pending || value) {
           indicator.setAttribute("aria-label", pending ? "새 알림 있음" : `읽지 않은 알림 ${count}개`);
         } else indicator.removeAttribute("aria-label");
       };
@@ -4146,25 +4160,25 @@
       if (context.pageType === "list") {
         for (const shortcut of [previousShortcut, nextShortcut]) {
           shortcut?.addEventListener("click", (event) => {
+            if (event.defaultPrevented || event.button !== 0
+              || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             const allPager = document.querySelector('html.dcui-enabled [data-dcui-search-scope="all"] > #kakao_search .bottom_paging_box');
             if (allPager) {
               event.preventDefault();
               const current = Number(allPager.querySelector("em")?.textContent);
-              const wanted = current + (shortcut === nextShortcut ? 1 : -1);
-              [...allPager.querySelectorAll("a[href]")].find(a => Number(a.textContent.trim()) === wanted)?.click();
+              this.openGlobalSearchPage(allPager, current + (shortcut === nextShortcut ? 1 : -1));
               return;
             }
-            if (event.defaultPrevented || event.button !== 0
-              || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             const targetHref = shortcut.getAttribute("href");
             if (!targetHref) return;
             const target = new URL(targetHref, location.href);
-            const nativePage = [...document.querySelectorAll(".bottom_paging_box a[href]")]
+            const nativePage = [...document.querySelectorAll(".bottom_paging_box a[href]:not(.search_prev, .search_next)")]
               .find((link) => {
                 const candidate = new URL(link.href, location.href);
                 return candidate.origin === target.origin
                   && candidate.pathname.replace(/\/$/, "") === target.pathname.replace(/\/$/, "")
-                  && candidate.searchParams.get("id") === target.searchParams.get("id")
+                  && ["id", "search_pos", "s_type", "s_keyword"].every(key =>
+                    (candidate.searchParams.get(key) || "") === (target.searchParams.get(key) || ""))
                   && (candidate.searchParams.get("page") || "1") === (target.searchParams.get("page") || "1");
               });
             if (!nativePage) return;
@@ -4246,6 +4260,17 @@
       });
     },
 
+    openGlobalSearchPage(pager, page) {
+      const total = Number(pager.closest("#kakao_search")?.querySelector(".total_page")?.textContent);
+      if (!Number.isSafeInteger(page) || page < 1 || (total && page > total)) return;
+      const link = [...pager.querySelectorAll("a[href]")].find(a => Number(a.textContent.trim()) === page);
+      if (link) link.click();
+      else if (page !== Number(pager.querySelector("em")?.textContent)) {
+        const site = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+        site.ajax_list_search?.(page);
+      }
+    },
+
     configureDirectionalShortcuts(context, previousShortcut, nextShortcut) {
       const setTarget = (control, href, label) => {
         if (!control) return;
@@ -4267,6 +4292,20 @@
       };
 
       if (context.pageType === "list") {
+        const all = document.querySelector('html.dcui-enabled [data-dcui-search-scope="all"] > #kakao_search');
+        if (all) {
+          const current = Number(all.querySelector(".bottom_paging_box em")?.textContent);
+          const total = Number(all.querySelector(".total_page")?.textContent);
+          const pageHref = page => {
+            const url = new URL(location.href);
+            url.hash = "dcui-all-page=" + page;
+            return url.href;
+          };
+          const hasNext = total ? current < total : Boolean(all.querySelector(".bottom_paging_box em ~ a"));
+          setTarget(previousShortcut, current > 1 ? pageHref(current - 1) : "", "이전 페이지");
+          setTarget(nextShortcut, current && hasNext ? pageHref(current + 1) : "", "다음 페이지");
+          return;
+        }
         const currentUrl = new URL(location.href);
         const currentPage = Math.max(1, Number.parseInt(currentUrl.searchParams.get("page") || "1", 10) || 1);
         const totalPage = Number.parseInt(document.querySelector(".move_page_lyr .total_page")?.textContent || "", 10);
@@ -4543,7 +4582,11 @@
           align-items: center;
           gap: 5px;
         }
-        html.dcui-enabled #dcui-sidebar .dcui-native-alarm .dcui-side-title > strong > em {
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm .dcui-side-title > strong > em.icon_new {
+          margin: 0;
+          flex: none;
+        }
+        html.dcui-enabled #dcui-sidebar .dcui-native-alarm .dcui-side-title > strong > em:not(.icon_new) {
           display: none;
           min-width: 16px;
           height: 16px;
@@ -8016,8 +8059,14 @@
       tabs.setAttribute("role", "tablist");
       tabs.setAttribute("aria-label", "검색 범위");
       const panels = [board, all];
+      const pager = all.querySelector(".bottom_paging_box");
+      const sync = () => ShellView.configureDirectionalShortcuts(pageContext,
+        document.querySelector('#dcui-sidebar [data-role="sidePrevious"]'),
+        document.querySelector('#dcui-sidebar [data-role="sideNext"]'));
+      if (pager) new MutationObserver(sync).observe(pager, { childList: true });
       const select = index => {
         article.dataset.dcuiSearchScope = index === 1 ? "all" : "board";
+        sync();
         for (const [i, button] of [...tabs.children].entries()) {
           button.setAttribute("aria-selected", String(i === index));
           button.tabIndex = i === index ? 0 : -1;
@@ -8045,7 +8094,12 @@
         tabs.append(button);
       });
       board.before(tabs);
-      select(0);
+      const page = Number(location.hash.match(/^#dcui-all-page=(\d+)$/)?.[1]);
+      select(page && pager ? 1 : 0);
+      if (page && pager) {
+        history.replaceState(history.state, "", location.pathname + location.search);
+        if (page > 1) ShellView.openGlobalSearchPage(pager, page);
+      }
     },
 
     mountRecentKeywords(wrap) {
@@ -8093,14 +8147,16 @@
           const row = document.createElement("div");
           const select = button(term, () => {
             input.value = term;
-            input.focus();
             close();
+            wrap.querySelector(".bnt_search")?.click();
           });
           select.title = term;
           const remove = button("×", () => {
+            const scrollTop = panel.scrollTop;
             GM_setValue(key, read().filter(item => item !== term));
-            input.focus();
+            input.focus({ preventScroll: true });
             render();
+            panel.scrollTop = scrollTop;
           });
           remove.setAttribute("aria-label", term + " 검색어 삭제");
           row.append(select, remove);
@@ -8159,6 +8215,13 @@
         searchTypeArea?.classList.add("dcui-control-frame");
         searchTypeArea?.querySelector(":scope > .inner")?.classList.add("dcui-control-addon");
         if (searchWrap && searchInput && searchType) searchWrap.append(searchInput, searchType);
+        const options = searchType?.querySelector("#searchTypeLayer");
+        if (options) searchTypeArea?.addEventListener("click", () => {
+          if (!options.offsetHeight) return;
+          const rect = searchTypeArea.getBoundingClientRect();
+          const below = window.innerHeight - rect.bottom;
+          options.classList.toggle("dcui-open-above", below < options.scrollHeight + 10 && rect.top > below);
+        });
         this.mountRecentKeywords(searchWrap);
         menu.appendChild(searchForm);
       }
@@ -9607,6 +9670,22 @@
           font: 10px/26px var(--dcui-font);
           white-space: nowrap;
         }
+        html.dcui-enabled .dcui-fm-bottom-menu #searchTypeLayer.dcui-open-above {
+          top: auto !important;
+          bottom: calc(100% + 2px) !important;
+        }
+        html.dcui-enabled .dcui-fm-bottom-menu #searchTypeLayer {
+          max-height: calc(50vh - 24px);
+          overflow-y: auto;
+        }
+        html.dcui-enabled:has(#css-darkmode) table.dcui-list-table .gall_tit .mark:not(.spoiler) {
+          color: #ffdf89 !important;
+          background: #51401c !important;
+        }
+        html.dcui-enabled #dcui-sidebar :is([data-role="sidePrevious"],[data-role="sideNext"])[aria-disabled="true"] {
+          opacity: .5;
+          cursor: default;
+        }
         html.dcui-enabled .dcui-fm-bottom-menu #search_type_txt {
           display: block;
           overflow: hidden;
@@ -10973,6 +11052,9 @@
           background: linear-gradient(to bottom, var(--dcui-color-control-gradient-top) 0, var(--dcui-color-control-gradient-bottom) 100%) !important;
           color: var(--dcui-color-text-soft) !important;
           font-weight: 400 !important;
+        }
+        html.dcui-enabled.dcui-page-view #bottom_listwrap #kakao_search {
+          display: none !important;
         }
         html.dcui-enabled.dcui-page-view #bottom_listwrap,
         html.dcui-enabled.dcui-page-view #bottom_listwrap > .left_content,
