@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         디시인사이드 UI 변경
 // @namespace    https://gall.dcinside.com
-// @version      2.2.9
+// @version      2.3.0
 // @description  디시인사이드 전반적인 UI 변경, 단축키, 개념글 알림, 광고 숨김, 디시 리캡, 차단 닉네임 숨김
 // @author       rankingbot
 // @license      MIT
@@ -32,7 +32,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "2.2.9";
+  const SCRIPT_VERSION = "2.3.0";
   const THEME_ENABLED_KEY = "dcui:enabled";
   const LIST_SIZE_PREFERENCE_KEY = "dcui:list-size-preference";
   const ALARM_COLLAPSED_KEY = "dcui:alarm-collapsed";
@@ -438,7 +438,7 @@
       "#dcui-gallery-strip a[href]",
       "#dcui-sidebar .dcui-favorite-shortcut a[href]",
       "#dcui-sidebar [data-role='sideConcept'][href]",
-      ".dcui-board-nav a[href]",
+      ".dcui-board-nav a[href]:not(.dcui-native-tab)",
     ];
     document.querySelectorAll(selectors.join(",")).forEach((link) => {
       const normalizedHref = galleryBoardHref(link.href);
@@ -7256,7 +7256,7 @@
       const currentUrl = new URL(currentLocation.href);
       const page = currentUrl.searchParams.get("page");
       if (page !== null && page !== "1") return false;
-      if (currentUrl.searchParams.has("search_head")) return false;
+      if (currentUrl.searchParams.has("search_head") || currentUrl.searchParams.get("our_rank") === "1") return false;
       const exceptionMode = currentUrl.searchParams.get("exception_mode") || "";
       if (exceptionMode && exceptionMode !== "recommend") return false;
       return !["s_type", "s_keyword", "search_pos", "search_keyword", "keyword"]
@@ -7735,6 +7735,25 @@
       const searchHead = currentUrl.searchParams.get("search_head");
       const originalTabs = listTabs.querySelector(".array_tab");
       const originalHeads = listTabs.querySelector(".center_box");
+      const rankButton = originalTabs?.querySelector("button.our_rank_tab");
+      const rankActive = rankButton?.classList.contains("on");
+      const extraTabs = [];
+      for (const group of [originalTabs, originalHeads]) {
+        if (!group) continue;
+        for (const control of group.querySelectorAll("button, a[href], a[onclick]")) {
+          const action = control.getAttribute("onclick") || "";
+          if (control === rankButton || /\blistKindTab\(\s*['"](?:all|recommend|notice)['"]/.test(action)
+            || /\blistSearchHead\(\d+\)/.test(action)) continue;
+          if (group === originalHeads) {
+            const label = cleanText(control.textContent);
+            if ((control.matches("a") && label === "전체") || (control.matches("button") && label === "말머리 더보기")) continue;
+          }
+          if (control.closest("[hidden], [inert], [aria-hidden=true]") || !control.getClientRects().length) continue;
+          extraTabs.push(control);
+        }
+      }
+      const isSelected = (control) => control.matches(".on, [aria-current=page], [aria-selected=true]");
+      const nativeActive = rankActive || extraTabs.some(isSelected);
       const nav = document.createElement("nav");
       nav.className = "dcui-board-nav";
       nav.setAttribute("aria-label", "갤러리 글 분류");
@@ -7742,7 +7761,7 @@
       const home = this.boardTab(
         "전체글",
         pageContext.urls.list,
-        !exceptionMode && searchHead === null,
+        !nativeActive && !exceptionMode && searchHead === null,
         "dcui-board-tab-home",
       );
       home.innerHTML = `
@@ -7752,7 +7771,7 @@
         <span class="blind">전체글 1페이지</span>
       `;
       nav.appendChild(home);
-      const conceptActive = exceptionMode === "recommend";
+      const conceptActive = !nativeActive && exceptionMode === "recommend";
       if (!pageContext.isRealtimeBest) {
         const conceptTab = this.boardTab(
           "개념글",
@@ -7764,17 +7783,34 @@
         nav.appendChild(conceptTab);
       }
 
+      if (rankButton) {
+        rankButton.classList.add("dcui-board-tab");
+        if (rankActive) {
+          rankButton.classList.add("dcui-active");
+          rankButton.setAttribute("aria-current", "page");
+        }
+        nav.appendChild(rankButton);
+      }
+
       const overflowLinks = [];
+      for (const control of extraTabs) {
+        control.classList.add("dcui-board-tab", "dcui-native-tab");
+        if (isSelected(control)) {
+          control.classList.add("dcui-active");
+          control.setAttribute("aria-current", "page");
+        }
+        overflowLinks.push(control);
+      }
       for (const source of originalHeads?.querySelectorAll("a") || []) {
         const label = cleanText(source.textContent);
         const headValue = source.getAttribute("onclick")?.match(/listSearchHead\((\d+)\)/)?.[1];
         if (!label || headValue === undefined) continue;
         const target = new URL(pageContext.urls.list);
         target.searchParams.set("search_head", headValue);
-        overflowLinks.push(this.boardTab(label, target.href, !exceptionMode && searchHead === headValue));
+        overflowLinks.push(this.boardTab(label, target.href, !nativeActive && !exceptionMode && searchHead === headValue));
       }
 
-      overflowLinks.push(this.boardTab("공지", pageContext.urls.notice, exceptionMode === "notice"));
+      overflowLinks.push(this.boardTab("공지", pageContext.urls.notice, !nativeActive && exceptionMode === "notice"));
       overflowLinks.forEach((link, index) => {
         link.dataset.overflowOrder = String(index);
         nav.appendChild(link);
@@ -7802,7 +7838,7 @@
 
     subjectTargets(root = document, nav = root.querySelector?.(".dcui-board-nav")) {
       const targets = new Map();
-      for (const link of nav?.querySelectorAll(".dcui-board-tab") || []) {
+      for (const link of nav?.querySelectorAll("a.dcui-board-tab:not(.dcui-native-tab)") || []) {
         const label = cleanText(link.textContent);
         if (label) targets.set(label, link.href);
       }
@@ -9100,6 +9136,26 @@
         html.dcui-enabled .list_array_option .dcui-board-nav-source {
           display: none !important;
         }
+        html.dcui-enabled .dgr-panel {
+          max-width: 100%;
+          background: var(--dcui-color-surface-selected);
+          color: var(--dcui-color-text);
+        }
+        html.dcui-enabled .dgr-panel :is(h2, .dgr-body, .dgr-guide > div, .dgr-action button) {
+          background: var(--dcui-color-surface);
+        }
+        html.dcui-enabled .dgr-panel :is(h2, summary, .dgr-action button, .dgr-mine, .dgr-winner-link) {
+          color: var(--dcui-color-link);
+        }
+        html.dcui-enabled .dgr-panel :is(h2 small, .dgr-note) {
+          color: var(--dcui-color-muted);
+        }
+        html.dcui-enabled .dgr-panel :is(.dgr-mine, .dgr-boundary, .dgr-podium:not(.dgr-guide) > div) {
+          background: var(--dcui-color-surface-selected);
+        }
+        html.dcui-enabled .dgr-panel .dgr-row {
+          border-color: var(--dcui-color-border-soft);
+        }
         html.dcui-enabled .dcui-board-nav {
           position: relative;
           z-index: 5;
@@ -9138,6 +9194,13 @@
           font-weight: 700;
           line-height: 35px;
           text-decoration: none;
+        }
+        html.dcui-enabled .dcui-board-tab.dcui-native-tab {
+          box-sizing: border-box;
+          max-width: 100%;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
         html.dcui-enabled .dcui-board-tab:hover {
           border-color: var(--dcui-color-border-soft);
